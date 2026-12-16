@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from pathlib import Path
 import hashlib
 import json
@@ -69,17 +70,102 @@ def test_external_change_blocks_overwrite(core):
     assert core.source.read_bytes()==other.bytes() and not list(core.source.parent.glob('*.bak'))
 
 
-def test_second_race_check_blocks_write_and_keeps_backup(core,monkeypatch):
-    original=core.source.read_bytes();core.change({20:8})
-    write=core._atomic_write
-    other=CS4Save(original);other.set_quantity(20,34);other_bytes=other.bytes()
-    def race(path,payload,**kwargs):
-        path.write_bytes(other_bytes)
-        return write(path,payload,**kwargs)
-    monkeypatch.setattr(core,'_atomic_write',race)
-    with pytest.raises(RuntimeError):core.overwrite_with_backup()
-    assert core.source.read_bytes()==other_bytes
-    backups=list(core.source.parent.glob('*.bak'));assert len(backups)==1 and backups[0].read_bytes()==original
+def test_change_during_staging_blocks_overwrite(core, monkeypatch):
+    original = core.source.read_bytes()
+    other = CS4Save(original)
+    other.set_quantity(20, 34)
+    core.change({20: 8})
+    stage = core._staged_write
+
+    @contextmanager
+    def replace_before_capture(path, payload):
+        with stage(path, payload) as staged:
+            rival = path.with_suffix('.rival')
+            rival.write_bytes(other.bytes())
+            rival.replace(path)
+            yield staged
+
+    monkeypatch.setattr(core, '_staged_write', replace_before_capture)
+    with pytest.raises(RuntimeError, match='modified after loading'):
+        core.overwrite_with_backup()
+    assert core.source.read_bytes() == other.bytes()
+    assert core.save.changed
+    assert not list(core.source.parent.glob('*.bak'))
+    assert not list(core.source.parent.glob('.cs4-save-*.tmp'))
+
+
+def test_concurrent_publication_keeps_both_versions(core, monkeypatch):
+    original = core.source.read_bytes()
+    other = CS4Save(original)
+    other.set_quantity(20, 34)
+    core.change({20: 8})
+    publish = core._publish_new
+
+    def publish_after_rival(staged, destination):
+        if staged.suffix == '.tmp':
+            with destination.open('xb') as rival:
+                rival.write(other.bytes())
+        publish(staged, destination)
+
+    monkeypatch.setattr(core, '_publish_new', publish_after_rival)
+    with pytest.raises(RuntimeError, match='Captured save preserved at') as error:
+        core.overwrite_with_backup()
+    assert core.source.read_bytes() == other.bytes()
+    backup, = core.source.parent.glob('*.bak')
+    assert backup.read_bytes() == original
+    assert str(backup) in str(error.value)
+    assert core.save.changed and core.undo_stack
+    assert not list(core.source.parent.glob('.cs4-save-*.tmp'))
+
+
+def test_publish_error_restores_original(core, monkeypatch):
+    original = core.source.read_bytes()
+    core.change({20: 8})
+    publish = core._publish_new
+
+    def fail_publication(staged, destination):
+        if staged.suffix == '.tmp':
+            raise OSError('simulated publish error')
+        publish(staged, destination)
+
+    monkeypatch.setattr(core, '_publish_new', fail_publication)
+    with pytest.raises(OSError, match='simulated publish error'):
+        core.overwrite_with_backup()
+    assert core.source.read_bytes() == original
+    assert core.save.changed and core.undo_stack
+    assert not list(core.source.parent.glob('*.bak'))
+    assert not list(core.source.parent.glob('.cs4-save-*.tmp'))
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Requires Windows file sharing')
+def test_overwrite_refuses_live_writer_that_allows_rename(core):
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateFileW.argtypes = (
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    )
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.CloseHandle.restype = wintypes.BOOL
+    original = core.source.read_bytes()
+    core.change({20: 8})
+    # GENERIC_WRITE, all share modes (including delete), OPEN_EXISTING.
+    writer = kernel.CreateFileW(str(core.source), 0x40000000, 7, None, 3, 0x80, None)
+    if writer == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        assert CS4Save.from_file(core.source).bytes() == original
+        with pytest.raises(OSError) as exc:
+            core.overwrite_with_backup()
+        assert exc.value.winerror == 32  # ERROR_SHARING_VIOLATION
+    finally:
+        kernel.CloseHandle(writer)
+    assert core.source.read_bytes() == original
+    assert core.save.changed
+    assert not list(core.source.parent.glob('*.bak'))
 
 
 def test_compare_export_and_write_protection(core):

@@ -98,11 +98,12 @@ QLabel#toastNotice {
   background:#372C32;border:1px solid #C2656E;border-left:3px solid #DD7881;
   color:#FFEDF0;border-radius:4px;padding:9px 13px;font-size:13px;
 }
-QDialog#changesDialog {
+QDialog#changesDialog,QDialog#updateDialog {
   background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #382D33,stop:1 #2B2227);
   border:1px solid #CFBFC1;
 }
 QLabel#reviewHeading {font-size:21px;font-weight:600;color:#F4FAFF;}
+QDialog#updateDialog QPlainTextEdit {font-size:15px;padding:10px;border-color:#95666C;}
 QLabel#reviewNote {font-size:12px;color:#DFCED0;}
 QLabel#reviewDestination {font-size:13px;color:#E7D5D7;}
 QTableWidget#reviewTable {background:#2D2429;alternate-background-color:#362B31;selection-background-color:#8E1E28;}

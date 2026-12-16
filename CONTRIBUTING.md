@@ -29,11 +29,11 @@ Tests use synthetic data and temporary profiles. `CS4_REFERENCE_SAVE` optionally
 ## Maintainer release procedure
 
 1. Update `app_info.VERSION` and `VERSION.txt` together; use `MAJOR.MINOR.PATCH`.
-2. Add English `docs/releases/vVERSION.md` notes, update both READMEs and changelog.
+2. Write `docs/releases/vVERSION.md` with plain bullet lists under `## Русский` and `## English`. The update dialog displays these notes. Update both READMEs and the changelog.
 3. Run local checks and the checked build. Confirm in-game compatibility for any save-engine change.
 4. Commit and push; wait for Windows checks on `main`.
 5. Create a new `vVERSION` tag at the reviewed commit and push it. Never reuse a published version.
-6. The tag workflow tests, builds and verifies the ZIP, creates a draft with exactly the ZIP and checksum, verifies the uploaded checksum, then publishes it.
+6. The tag workflow verifies the versioned ZIP, renames it to `Cold_Steel_IV_Inventory_Editor_Windows_x64.zip` and updates the filename in `SHA256SUMS.txt`. It uploads both files to a draft, downloads and verifies them, then publishes the release as latest. Keep these asset names stable for the updater and permanent links.
 
 If publishing fails, inspect the failed job and any existing draft before retrying. The workflow refuses to overwrite an existing release. Repair deliberately; do not bypass failed tests or move a published tag.
 

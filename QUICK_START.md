@@ -18,6 +18,14 @@ Switch EN/RU at the top of the window. If a localization patch replaced the Engl
 
 The EXE is unsigned. Verify the ZIP SHA-256 against the separate `SHA256SUMS.txt` downloaded from the same release. Do not disable security software to run an unverified download.
 
+## Updates
+
+For version 1.0.1 or earlier, download the [latest Windows ZIP](https://github.com/Sqzzzzzzz/Cold-Steel-IV-Save-Editor/releases/latest/download/Cold_Steel_IV_Inventory_Editor_Windows_x64.zip) once and extract it to a writable folder.
+
+Starting with 1.1.0, the Windows editor checks GitHub at startup. You can also use **Tools → Check for updates**. Review the changes, finish any pending edits and confirm installation. The editor downloads the ZIP, checks SHA-256, replaces only the EXE and restarts. To refresh the bundled documentation and licenses, extract the full ZIP.
+
+To turn off automatic checks, clear **Check for updates at startup** in **Tools**. You can still check manually.
+
 Documentation, updates and issues:
 https://github.com/Sqzzzzzzz/Cold-Steel-IV-Save-Editor
 

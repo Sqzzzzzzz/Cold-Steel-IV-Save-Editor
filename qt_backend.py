@@ -1,12 +1,13 @@
 """Pure-Python Qt front-end controller for CS4 inventory edits.
 
-Keep save IO and catalog logic separate from PySide6. All writes are verified,
-atomic and guarded against external modification of the opened save.
+Keep save IO and catalog logic separate from PySide6. Save files are staged
+before publication, and overwrites preserve the exact file they displace.
 No original game data is bundled in the public source distribution.
 """
 from __future__ import annotations
 
 from collections import deque
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime
 import csv
 import hashlib
@@ -91,6 +92,10 @@ class EditorCore:
         if language not in ('ru','en'): raise ValueError('Invalid language')
         self.language=language
         self.settings['language']=language
+        self._save_preferences()
+
+    def set_auto_update_check(self, enabled: bool):
+        self.settings['auto_update_check'] = enabled
         self._save_preferences()
 
     def needs_english_catalog(self):
@@ -287,46 +292,94 @@ class EditorCore:
 
     def overwrite_with_backup(self):
         if self.save is None or self.source is None:raise RuntimeError('Save not loaded')
-        path=self.source
-        current=CS4Save.from_file(path).bytes()
-        if hashlib.sha256(current).hexdigest()!=self.save.original_sha256:
-            raise RuntimeError('The original save was modified after loading; write cancelled')
-        payload=self.save.bytes()
-        CS4Save(payload)
-        if payload==current:return None
-        stamp=datetime.now().strftime('%Y%m%d-%H%M%S-%f')
-        backup=path.with_name(f'{path.stem}.{stamp}.bak')
-        created=False
-        try:
-            with backup.open('xb') as out:
-                created=True
-                out.write(current); out.flush();os.fsync(out.fileno())
-        except OSError:
-            if created:
-                try:backup.unlink()
-                except OSError:pass
-            raise
-        self._atomic_write(path,payload,expected=current)
-        self.save=CS4Save(payload)
+        path = self.source
+        current = CS4Save.from_file(path).bytes()
+        conflict = 'The original save was modified after loading; write cancelled'
+        if hashlib.sha256(current).hexdigest() != self.save.original_sha256:
+            raise RuntimeError(conflict)
+        payload = self.save.bytes()
+        if payload == current:
+            return None
+        saved = CS4Save(payload)
+        stamp = datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+        backup = path.with_name(f'{path.stem}.{stamp}.bak')
+
+        with self._staged_write(path, payload) as staged, ExitStack() as locks:
+            locked = None
+            if os.name == 'nt':
+                from save_file_windows import locked_save
+                # Deny writes and renames while comparing and moving the same file.
+                locked = locks.enter_context(locked_save(path))
+                if locked.read(len(current) + 1) != current:
+                    raise RuntimeError(conflict)
+                locked.rename(backup)
+            else:
+                # Check that no-clobber publication is supported before moving the original.
+                link_probe = staged.with_suffix('.link')
+                os.link(staged, link_probe)
+                link_probe.unlink()
+                # Capture the live name first so we check the file we displace.
+                with backup.open('xb'):
+                    pass
+                try:
+                    os.replace(path, backup)
+                except OSError:
+                    with suppress(OSError):
+                        backup.unlink(missing_ok=True)
+                    raise
+            try:
+                if locked is None:
+                    with backup.open('rb') as captured:
+                        if captured.read(len(current) + 1) != current:
+                            raise RuntimeError(conflict)
+                self._publish_new(staged, path)
+            except BaseException as error:
+                try:
+                    if locked is not None:
+                        locked.rename(path)
+                    else:
+                        self._publish_new(backup, path)
+                        with suppress(OSError):
+                            backup.unlink(missing_ok=True)
+                except OSError as restore_error:
+                    raise RuntimeError(f'Write cancelled. Captured save preserved at {backup}') from restore_error
+                if isinstance(error, FileExistsError):
+                    raise RuntimeError(conflict) from error
+                raise
+
+        self.save = saved
         self.undo_stack.clear()
         return backup
 
     @staticmethod
-    def _atomic_write(path:Path,payload:bytes,*,replace=True,expected=None):
-        path.parent.mkdir(parents=True,exist_ok=True)
-        fd,temp=tempfile.mkstemp(prefix='.cs4-save-',suffix='.tmp',dir=path.parent)
+    @contextmanager
+    def _staged_write(path: Path, payload: bytes):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(prefix='.cs4-save-', suffix='.tmp', dir=path.parent)
+        staged = Path(name)
         try:
-            with os.fdopen(fd,'wb') as out:
-                out.write(payload);out.flush();os.fsync(out.fileno())
-            if expected is not None:
-                with path.open('rb') as stream:actual=stream.read(len(expected)+1)
-                if actual!=expected:
-                    raise RuntimeError('The original save was modified after loading; write cancelled')
-            if replace:os.replace(temp,path)
-            elif os.name=='nt':os.rename(temp,path)  # Windows rename never replaces an existing destination.
-            else:os.link(temp,path)  # Publish the complete temp file without a check/replace race.
+            with os.fdopen(fd, 'wb') as out:
+                out.write(payload)
+                out.flush()
+                os.fsync(out.fileno())
+            yield staged
         finally:
-            if os.path.exists(temp):os.unlink(temp)
+            with suppress(OSError):
+                staged.unlink(missing_ok=True)
+
+    @staticmethod
+    def _publish_new(staged: Path, path: Path):
+        if os.name == 'nt':
+            os.rename(staged, path)  # Windows rename fails if the destination exists.
+        else:
+            os.link(staged, path)
+
+    def _atomic_write(self, path: Path, payload: bytes, *, replace=True):
+        with self._staged_write(path, payload) as staged:
+            if replace:
+                os.replace(staged, path)
+            else:
+                self._publish_new(staged, path)
 
     def compare(self,path):
         if self.save is None:raise RuntimeError('No save loaded')

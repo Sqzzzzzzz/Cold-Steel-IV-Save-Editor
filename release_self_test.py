@@ -88,10 +88,12 @@ def run(app, report_path=None):
             for entry in manifest['files']:
                 assert hashlib.sha256(resource_path('icons/original') .joinpath(entry['file']).read_bytes()).hexdigest() == entry['sha256']
             checks.append('all 146 bundled original PNG hashes match the manifest, including 31 CS4 master textures')
+            from PySide6.QtCore import Qt
             from PySide6.QtGui import QAction
             from PySide6.QtWidgets import QLabel,QAbstractButton
             from qt_window import MainWindow
             window = MainWindow(core)
+            window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
             window.resize(1536,864)
             window.show()
             window.show_item(3207)

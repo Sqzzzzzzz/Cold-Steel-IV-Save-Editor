@@ -9,7 +9,9 @@
 - Поиск, категории, избранное, отмена и резервные копии.
 - Игровые иконки мастер-кварцев, сравнение сохранений и CSV.
 
-**Запуск:** [скачайте Windows ZIP](https://github.com/Sqzzzzzzz/Cold-Steel-IV-Save-Editor/releases/latest), распакуйте и откройте `CS4_Inventory_Editor.exe`. Python не нужен.
+[Скачайте ZIP для Windows](https://github.com/Sqzzzzzzz/Cold-Steel-IV-Save-Editor/releases/latest/download/Cold_Steel_IV_Inventory_Editor_Windows_x64.zip), распакуйте и откройте `CS4_Inventory_Editor.exe`. Python не нужен.
+
+Начиная с версии 1.1.0 редактор проверяет обновления при запуске и показывает список изменений до загрузки. Установка требует подтверждения. Для ручной проверки выберите **«Инструменты → Проверить обновления»**. С более ранних версий обновитесь вручную один раз. [Список изменений и SHA-256](https://github.com/Sqzzzzzzz/Cold-Steel-IV-Save-Editor/releases/latest)
 
 Выберите папку игры, откройте сохранение, примените изменения и нажмите **«Сохранить копию…»**.
 

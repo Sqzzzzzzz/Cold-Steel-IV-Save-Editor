@@ -39,13 +39,14 @@ def load_settings(path: Path | None = None) -> dict:
                 'game_root': data.get('game_root') if isinstance(data.get('game_root'), str) else '',
                 'save_directory': data.get('save_directory') if isinstance(data.get('save_directory'), str) else '',
                 'auto_latest': data.get('auto_latest') is not False,
+                'auto_update_check': data.get('auto_update_check') is not False,
                 'language': data.get('language') if data.get('language') in ('ru','en') else 'ru',
                 'favorites': _item_ids(data.get('favorites',[])),
                 'recents': _item_ids(data.get('recents',[]))[:24],
             }
     except (OSError, ValueError):
         pass
-    return {'theme': 'game', 'game_root': '', 'save_directory': '', 'auto_latest': True, 'language': 'ru',
+    return {'theme': 'game', 'game_root': '', 'save_directory': '', 'auto_latest': True, 'auto_update_check': True, 'language': 'ru',
             'favorites': [], 'recents': []}
 
 
@@ -69,6 +70,7 @@ def save_settings(settings: dict, path: Path | None = None) -> None:
                 'game_root': settings.get('game_root', ''),
                 'save_directory': settings.get('save_directory', ''),
                 'auto_latest': settings.get('auto_latest', True),
+                'auto_update_check': settings.get('auto_update_check', True),
                 'language': settings.get('language', 'ru'),
                 'favorites': settings.get('favorites',[]),
                 'recents': settings.get('recents',[]),

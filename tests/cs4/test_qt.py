@@ -2,7 +2,7 @@ import re
 from pathlib import Path
 from unittest.mock import patch
 import pytest
-from PySide6.QtCore import Qt,QPoint,QTimer
+from PySide6.QtCore import Qt,QItemSelectionModel,QPoint,QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QApplication,QAbstractButton,QLabel,QMenu
@@ -64,6 +64,45 @@ def test_ng_plus_material_quantity_is_shown_and_editable(window, app, tmp_path, 
     window.show_item(20)
     assert window.qty.maximum() == 99 and window.qty.value() == 15
     assert window.qty_caption.toolTip() == 'Allowed quantity: 0 to 99'
+
+
+def test_bulk_quantity_uses_the_limit_for_all_selected_items(window, tmp_path, ng_plus_save_bytes):
+    source = tmp_path / 'save002.dat'
+    source.write_bytes(ng_plus_save_bytes)
+    window.core.open_file(source)
+    window.update_tables()
+    table = window.cat_table
+    rows = {table.item(row, 0).data(Qt.ItemDataRole.UserRole): table.model().index(row, 0)
+            for row in range(table.rowCount())}
+    selection = table.selectionModel()
+    flags = QItemSelectionModel.SelectionFlag
+    selection.select(rows[20], flags.Select | flags.Rows)
+    selection.select(rows[60], flags.Select | flags.Rows)
+
+    assert window.bulk_bar.isVisible()
+    assert window.qty.value() == 268 and window.qty.maximum() == 999
+    assert not window.add_bulk.isEnabled()
+    assert '99' in window.selection_info.text()
+    assert window.add_bulk.toolTip().endswith('99')
+    window.add_bulk.click()
+    assert window.core.save.bytes() == ng_plus_save_bytes
+
+    window.add_one.click()
+    assert window.core.quantity(20) == window.core.quantity(60) == 1
+    window.undo()
+    assert not window.add_bulk.isEnabled()
+
+    window.qty.setValue(99)
+    assert window.add_bulk.isEnabled()
+    window.add_bulk.click()
+    assert window.core.quantity(20) == window.core.quantity(60) == 99
+
+    selection.select(rows[60], flags.ClearAndSelect | flags.Rows)
+    assert window.qty.maximum() == 999 and not window.bulk_bar.isVisible()
+    assert window.add_bulk.toolTip().endswith('999')
+    window.qty.setValue(999)
+    window.apply_btn.click()
+    assert window.core.quantity(60) == 999 and window.core.quantity(20) == 99
 
 
 def test_navigation_sorting_and_search_do_not_modify_save(window,app):
@@ -185,7 +224,6 @@ def test_switching_to_english_refreshes_partial_cache(window,app):
 
 
 def test_idle_refresh_reuses_cells_and_preserves_pending_selection(window):
-    from PySide6.QtCore import QItemSelectionModel
     from PySide6.QtTest import QSignalSpy
     w=window;table=w.cat_table
     selection=table.selectionModel()
@@ -203,7 +241,6 @@ def test_idle_refresh_reuses_cells_and_preserves_pending_selection(window):
 
 
 def test_sort_filter_and_language_preserve_selected_ids_and_current(window,app):
-    from PySide6.QtCore import QItemSelectionModel
     w=window;table=w.cat_table;sel=table.selectionModel()
     flags=QItemSelectionModel.SelectionFlag.Select|QItemSelectionModel.SelectionFlag.Rows
     for row in range(2):sel.select(table.model().index(row,0),flags)
@@ -376,3 +413,118 @@ def test_initial_load_is_cancelled_when_window_is_deleted(window):
         QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete)
         QTest.qWait(400)
         initial.assert_not_called()
+
+
+def wait_until(predicate, timeout_ms):
+    from time import monotonic
+    deadline = monotonic() + timeout_ms / 1000
+    while not predicate() and monotonic() < deadline:
+        QTest.qWait(10)
+    return predicate()
+
+
+@pytest.fixture
+def available_update(window, monkeypatch):
+    from update_client import Release
+    release = Release('2.0.0', '## Русский\n- Новая версия\n## English\n- New version', 1024)
+    window.initial_load_timer.stop()
+    monkeypatch.setattr('qt_updates.windows_build', lambda: True)
+    monkeypatch.setattr('qt_updates.check_for_update', lambda current: release)
+    window.show_section('tools')
+    yield release
+    if window.updates.dialog:
+        window.updates.dialog.reject()
+        wait_until(lambda: window.updates.dialog is None, 3000)
+
+
+@pytest.mark.parametrize('language,notes', [('ru', '• Новая версия'), ('en', '• New version')])
+def test_update_shows_localized_changes_before_consent(window, available_update, language, notes):
+    from game_scan import load_settings
+    window.lang.setCurrentIndex(int(language == 'en'))
+    with patch('qt_updates.prepare_update') as prepare:
+        window.updates.check(automatic=True)
+        assert wait_until(lambda: window.updates.dialog is not None, 3000)
+        dialog = window.updates.dialog
+        assert dialog.notes.toPlainText() == notes
+        assert available_update.version in dialog.findChild(QLabel, 'reviewHeading').text()
+        dialog.later.click()
+        assert window.updates.dialog is None and window.isVisible()
+        window.auto_check.setChecked(False)
+        assert not load_settings()['auto_update_check']
+        window.update_button.click()
+        assert wait_until(lambda: window.updates.dialog is not None, 3000)
+        window.updates.dialog.reject()
+        prepare.assert_not_called()
+
+
+def test_update_preference_write_failure_is_visible(window, available_update):
+    with patch('qt_backend.save_settings', side_effect=PermissionError('read-only')):
+        window.auto_check.setChecked(False)
+    assert window.core.persistence_warning == 'read-only'
+    assert 'Настройки не удалось сохранить' in window.notice.text()
+    with patch('qt_updates.Thread') as thread:
+        window.updates.check(automatic=True)
+        thread.assert_not_called()
+        assert not window.updates.poll.isActive()
+
+
+@pytest.mark.parametrize('apply', [True, False])
+def test_update_cannot_discard_pending_edits(window, available_update, apply):
+    window.show_item(60)
+    window.qty.setValue(101)
+    if apply:
+        window.apply_single()
+    before = window.core.save.bytes()
+    window.update_button.click()
+    assert wait_until(lambda: window.updates.dialog is not None, 3000)
+    dialog = window.updates.dialog
+    assert not dialog.install.isEnabled()
+    dialog.later.click()
+    assert window.core.save.bytes() == before and window.qty.value() == 101
+    assert window.isVisible() and window.updates.pending is None
+
+
+def test_update_cancel_during_verification_cannot_restart(window, available_update):
+    from threading import Event
+    from unittest.mock import Mock
+    started, finish = Event(), Event()
+    prepared = Mock()
+
+    def prepare(release, progress, cancelled):
+        progress(1024, 1024)
+        started.set()
+        finish.wait(3)
+        return prepared
+
+    with patch('qt_updates.prepare_update', prepare):
+        window.update_button.click()
+        assert wait_until(lambda: window.updates.dialog is not None, 3000)
+        dialog = window.updates.dialog
+        dialog.install.click()
+        assert wait_until(started.is_set, 3000)
+        dialog.later.click()
+        finish.set()
+        assert wait_until(lambda: window.updates.dialog is None, 3000)
+    prepared.discard.assert_called_once()
+    assert window.isVisible() and window.updates.pending is None
+
+
+def test_update_offline_and_retry(window, available_update):
+    with patch('qt_updates.check_for_update', side_effect=OSError), patch('qt_updates.QMessageBox.warning') as warn:
+        window.updates.check(automatic=True)
+        assert wait_until(window.update_button.isEnabled, 3000)
+        warn.assert_not_called()
+        window.update_button.click()
+        assert wait_until(window.update_button.isEnabled, 3000)
+        warn.assert_called_once()
+    with patch('qt_updates.prepare_update', side_effect=ValueError('bad checksum')):
+        window.update_button.click()
+        assert wait_until(lambda: window.updates.dialog is not None, 3000)
+        dialog = window.updates.dialog
+        dialog.install.click()
+        assert wait_until(dialog.install.isEnabled, 3000)
+        assert window.isVisible() and window.updates.pending is None
+    with patch('qt_updates.prepare_update') as prepare:
+        dialog.install.click()
+        assert wait_until(lambda: not window.isVisible(), 3000)
+        assert window.updates.pending is prepare.return_value

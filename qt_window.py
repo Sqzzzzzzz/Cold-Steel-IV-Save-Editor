@@ -30,6 +30,8 @@ from edit_changes import EditChanges
 from original_item_icons import original_icon_for_item
 from qt_first_launch import FirstLaunchPage
 from qt_errors import error_text
+from qt_updates import UpdateController
+from update_install import cleanup_previous, running_archive, windows_build
 from catalog_visibility import NON_INVENTORY_ITEM_IDS
 from app_info import VERSION, APP_NAME
 
@@ -161,6 +163,7 @@ class MainWindow(QMainWindow):
         self._quantity_user_edited=False
         self._setting_quantity=False
         self.language=self.core.language
+        self.updates = UpdateController(self)
         self._qt_setup()
         self.make_ui()
         self.retranslate()
@@ -471,6 +474,18 @@ class MainWindow(QMainWindow):
                 b.setMinimumHeight(40);b.setMaximumHeight(42)
                 pl.addWidget(b)
                 self.tool_btns.append((title,b))
+            if name == 'Настройки':
+                self.update_button = add_button('', self.updates.check)
+                self.update_button.setFixedHeight(42)
+                self.update_button.setVisible(not getattr(self.core, 'demo_mode', False))
+                pl.addWidget(self.update_button)
+                self.auto_check = QCheckBox()
+                self.auto_check.setChecked(self.core.settings.get('auto_update_check', True))
+                if not getattr(self.core, 'demo_mode', False):
+                    self.auto_check.toggled.connect(
+                        lambda enabled: self._handle(lambda: self.core.set_auto_update_check(enabled)))
+                self.auto_check.setVisible(windows_build() and not getattr(self.core, 'demo_mode', False))
+                pl.addWidget(self.auto_check)
             pl.addStretch();grid.addWidget(pane,1+i//2,i%2)
             self.tool_groups.append((lbl,items))
         self.scan_state=glass_label('Сканирование ещё не выполнялось','muted',11)
@@ -677,6 +692,8 @@ class MainWindow(QMainWindow):
         self.qty_preset_caption.setText(t('БЫСТРОЕ КОЛИЧЕСТВО','QUICK QUANTITY'))
         self.safe_note.setText(t('Изменения остаются в памяти до записи файла. Сначала сохраняй копию.','Edits stay in memory until saved. Save a copy first.'))
         self.tools_title.setText(t('ИНСТРУМЕНТЫ И ДИАГНОСТИКА','TOOLS & DIAGNOSTICS'))
+        self.auto_check.setText(t('Проверять обновления при запуске', 'Check for updates at startup'))
+        self.updates.refresh_button()
         if self._scan_busy:
             self.scan_state.setText(t('Загрузка каталога…','Loading the catalog…'))
         elif self._scan_error:
@@ -1006,8 +1023,6 @@ class MainWindow(QMainWindow):
                     finally:table.setUpdatesEnabled(updates_enabled)
             if kind=='catalog':
                 self.catalog_counter.setText(self.msg(f'НАЙДЕНО ПРЕДМЕТОВ: {len(rows)}',f'ITEMS FOUND: {len(rows)}'))
-        self.selection_info.setText(self.msg('Выделено: ','Selected: ')+str(len(self.cat_table.selectionModel().selectedRows())))
-        self.bulk_bar.setVisible(len(self.cat_table.selectionModel().selectedRows())>1)
         self.inv_selection_info.setText(self.msg('Выделено: ','Selected: ')+str(len(self.selected_ids(self.inv_table))))
         self.inv_bulk_bar.setVisible(len(self.selected_ids(self.inv_table))>1)
         self.refresh_save_labels()
@@ -1027,10 +1042,22 @@ class MainWindow(QMainWindow):
         ids=self.selected_ids(table)
         active_table=self.cat_table if getattr(self,'current_section','catalog')=='catalog' else self.inv_table
         if ids and table is active_table:self.show_item(ids[-1])
-        self.selection_info.setText(self.msg('Выделено: ','Selected: ')+str(len(self.selected_ids(self.cat_table))))
-        self.bulk_bar.setVisible(len(self.selected_ids(self.cat_table))>1)
+        elif table is self.cat_table:self._refresh_bulk_quantity()
         self.inv_bulk_bar.setVisible(len(self.selected_ids(self.inv_table))>1)
         self.inv_selection_info.setText(self.msg('Выделено: ','Selected: ')+str(len(self.selected_ids(self.inv_table))))
+
+    def _refresh_bulk_quantity(self):
+        ids = self.selected_ids(self.cat_table)
+        limit = min(map(max_quantity, ids), default=MAX_QUANTITY)
+        amount_allowed = self.qty.value() <= limit
+        selection = self.msg(f'Выделено: {len(ids)}', f'Selected: {len(ids)}')
+        if not amount_allowed:
+            selection += self.msg(f' · до {limit} для всех', f' · up to {limit} for all')
+        self.selection_info.setText(selection)
+        self.bulk_bar.setVisible(len(ids) > 1)
+        self.add_bulk.setEnabled(bool(ids) and amount_allowed)
+        self.add_bulk.setToolTip(self.msg(f'Допустимое количество для всех выбранных: от 0 до {limit}',
+                                         f'Allowed quantity for all selected items: 0 to {limit}'))
 
     def show_item(self,iid):
         self.active_item_id=iid
@@ -1070,17 +1097,18 @@ class MainWindow(QMainWindow):
             else:label=self.msg('Иконка предмета','Item icon') if found.match=='item' else self.msg('Общая иконка категории (оформление CS3)','Shared category artwork (CS3 design)')
             self.big_icon.setToolTip(label+': '+found.path.name)
         else:self.big_icon.setToolTip(self.msg('Оригинальная иконка недоступна','Original icon unavailable'))
-        self.refresh_quantity_note()
+        self.refresh_quantity_controls()
 
     def _quantity_edited(self,_value):
         if not self._setting_quantity:self._quantity_user_edited=True
-        self.refresh_quantity_note()
+        self.refresh_quantity_controls()
 
     def has_pending_quantity(self):
         return bool(self.core.save and self._quantity_user_edited and self.active_item_id is not None and self.qty.value()!=self.core.quantity(self.active_item_id))
 
-    def refresh_quantity_note(self):
+    def refresh_quantity_controls(self):
         if not hasattr(self,'quantity_note'):return
+        self._refresh_bulk_quantity()
         iid=self.active_item_id
         if iid is None:self.quantity_note.clear();return
         self.edit_changes.refresh(self.core.save)
@@ -1140,6 +1168,8 @@ class MainWindow(QMainWindow):
         if not ids:
             QMessageBox.information(self,'CS4',self.msg('Выбери предметы в каталоге','Select items in the catalog'));return
         amount=self.qty.value() if qty is None else qty
+        if amount > min(map(max_quantity, ids)):
+            return
         self._apply({i:amount for i in ids})
 
     def delete_single(self):
@@ -1397,7 +1427,7 @@ class MainWindow(QMainWindow):
         self.review_button.setToolTip(self.msg('Просмотреть все изменения перед записью','Review every change before saving'))
         for button in (self.cat_quick_favorite,self.inv_quick_favorite):
             button.setToolTip(self.msg(f'Избранное: {len(self.core.favorites)} · нажми для фильтра',f'Favorites: {len(self.core.favorites)} · click to filter'))
-        self.refresh_quantity_note()
+        self.refresh_quantity_controls()
         if getattr(self.core,'demo_mode',False):
             self.save_line.setText(self.msg('Демонстрационный просмотр: save016.dat · тестовые данные', 'Interface demo: save016.dat · sample data') if self.core.source else self.msg('Демонстрация первого запуска · тестовые данные','First-launch demonstration · sample data'))
             self.rail_folder.setText(self.msg('Тестовые данные','Sample data'))
@@ -1422,6 +1452,9 @@ class MainWindow(QMainWindow):
         else:super().keyPressEvent(event)
 
     def closeEvent(self,event):
+        if self.updates.dialog is not None:
+            event.ignore()
+            return
         if not self.confirm_dirty():event.ignore();return
         if self.scan_thread and self.scan_thread.isRunning():
             QMessageBox.information(self,'CS4',self.msg('Дождись завершения сканирования игры.',
@@ -1465,7 +1498,12 @@ def main():
     if '--demo' in sys.argv:
         from preview_demo import create_demo_window
         window=create_demo_window()
-    else:window=MainWindow()
+    else:
+        window = MainWindow()
+        if windows_build():
+            QTimer.singleShot(3000, window, cleanup_previous)
+            app.aboutToQuit.connect(cleanup_previous)
+            window.updates.check(automatic=True)
     screen=app.primaryScreen()
     if screen:
         available=screen.availableGeometry()
@@ -1479,7 +1517,21 @@ def main():
                    window.cat_table.rowCount()==38)
             app.exit(0 if ready else 2)
         QTimer.singleShot(500,verify_package)
-    return app.exec()
+    with running_archive() as original:
+        result = app.exec()
+    pending = window.updates.pending
+    if pending is not None and original is not None:
+        try:
+            pending.install(original)
+        except Exception as error:
+            QMessageBox.critical(None, APP_NAME, window.msg(
+                'Не удалось заменить редактор. Закройте другие копии программы и проверьте права на запись в папку редактора.',
+                'Could not replace the editor. Close other copies of the editor and check folder write access.'
+            ) + '\n\n' + str(error))
+            return 1
+        finally:
+            pending.discard()
+    return result
 
 
 if __name__=='__main__':raise SystemExit(main())

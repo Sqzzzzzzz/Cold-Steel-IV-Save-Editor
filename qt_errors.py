@@ -11,6 +11,7 @@ PAIRS={
     'Use overwrite with backup for source file':'Для исходного файла используйте запись с резервной копией',
     'The destination exists. Pick a different filename.':'Файл уже существует. Выберите другое имя.',
     'The original save was modified after loading; write cancelled':'Исходное сохранение изменилось после открытия; запись отменена',
+    'Write cancelled. Captured save preserved at ':'Запись отменена. Сохранение находится в резервной копии: ',
     'Cold Steel IV installation not found':'Установка Cold Steel IV не найдена',
     'Game directory not found':'Папка игры не найдена',
     'No readable item tables found':'Не найдено доступных для чтения таблиц предметов',

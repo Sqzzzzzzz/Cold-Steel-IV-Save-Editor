@@ -1,5 +1,19 @@
 # Changelog / История изменений
 
+## 1.1.0 — 2026-12-16
+
+**English**
+
+- Check for updates at startup or from Tools, review release notes and confirm installation. The editor verifies the ZIP with SHA-256, replaces the EXE and restarts.
+- Keep the latest Windows ZIP available at a permanent download link.
+- Protect backups against competing save writes and show the shared quantity limit when batch editing U-Material with regular items.
+
+**Русский**
+
+- Редактор проверяет обновления при запуске или из раздела «Инструменты». После просмотра списка изменений и подтверждения установки редактор сверяет SHA-256 архива, заменяет EXE и перезапускается.
+- Последний ZIP для Windows доступен по постоянной ссылке.
+- Усилена защита при одновременной записи сохранения. При массовой правке U-материала вместе с обычными предметами редактор показывает общий лимит, если количество слишком велико.
+
 ## 1.0.1 — 2026-11-15
 
 - Open NISA PC New Game+ saves and Clear Data. Edit the active inventory while preserving carryover data. U-Material supports quantities up to 999, and Latest save also checks autosaves.
