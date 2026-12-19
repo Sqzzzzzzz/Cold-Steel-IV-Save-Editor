@@ -305,6 +305,27 @@ def test_profile_migration_cannot_overwrite_concurrent_edits_or_publish_partial_
     assert original.read_bytes() == b'{"language":"ru"}'
 
 
+def test_game_data_audit_reads_utf8_manifest_on_western_windows(tmp_path, monkeypatch):
+    from pathlib import Path
+    from tools import audit_game_data
+
+    table = tmp_path/'t_item.tbl'
+    table.write_bytes(native_table(('item', native_item())))
+    manifest = audit_game_data.ROOT/'icons/original/sources.json'
+    read_text = Path.read_text
+
+    def western_default(path, encoding=None, *args, **kwargs):
+        if path == manifest and encoding is None:
+            encoding = 'cp1252'
+        return read_text(path, encoding, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'read_text', western_default)
+    monkeypatch.setattr('sys.argv', ['audit', '--table', str(table), '--output', str(tmp_path)])
+    audit_game_data.main()
+    report = json.loads((tmp_path/'CS4_GAME_DATA_CHECK.json').read_text(encoding='utf-8'))
+    assert report['checks']['original_asset_hashes']['status'] == 'PASS'
+
+
 @pytest.mark.parametrize('full', [False, True])
 def test_game_data_audit_handles_clear_data_and_full_inventory(tmp_path, monkeypatch, full, ng_plus_save_bytes):
     from cs4_save import CS4Save, RECORD_COUNT

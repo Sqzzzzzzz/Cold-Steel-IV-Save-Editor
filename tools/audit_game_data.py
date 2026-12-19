@@ -58,7 +58,7 @@ def main():
         report['english']={'records':len(english),'sha256':sha(args.english.read_bytes()),
                            'extra_ids':sorted(english.keys()-catalog.keys())}
         report['checks']['all_english_names_and_descriptions']='PASS'
-    manifest=json.loads((ROOT/'icons/original/sources.json').read_text())
+    manifest=json.loads((ROOT/'icons/original/sources.json').read_text(encoding='utf-8'))
     for entry in manifest['files']:
         assert sha((ROOT/'icons/original'/entry['file']).read_bytes())==entry['sha256'],entry['file']
     report['checks']['original_asset_hashes']={'status':'PASS','files':len(manifest['files'])}
