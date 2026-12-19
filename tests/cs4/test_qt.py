@@ -1,5 +1,4 @@
 import re
-from pathlib import Path
 from unittest.mock import patch
 import pytest
 from PySide6.QtCore import Qt,QItemSelectionModel,QPoint,QTimer
@@ -113,6 +112,151 @@ def test_navigation_sorting_and_search_do_not_modify_save(window,app):
     assert w.cat_table.rowCount()==1
     w.cat_search.clear();w.cat_table.sortItems(0,Qt.SortOrder.DescendingOrder);app.processEvents()
     assert w.core.save.bytes()==before
+
+
+@pytest.mark.parametrize('mode', ['manual','latest','silent'])
+def test_opening_another_save_clears_previous_selections(window, app, tmp_path, ng_plus_save_bytes, mode):
+    w = window
+    w.initial_load_timer.stop()
+    w.inv_table.selectAll()
+    w.cat_table.selectAll()
+    assert w.bulk_bar.isVisible() and len(w.selected_ids(w.cat_table)) == 2
+    other = tmp_path / 'save002.dat'
+    other.write_bytes(ng_plus_save_bytes)
+    if mode == 'manual':
+        with patch('qt_window.QFileDialog.getOpenFileName', return_value=(str(other), '')):
+            w.open_save_dialog()
+    else:
+        with patch.object(w.core, 'latest', side_effect=lambda:w.core.open_file(other)):
+            w.load_latest(silent=mode == 'silent')
+    assert w.core.source == other
+    assert not w.bulk_bar.isVisible() and not w.add_bulk.isEnabled()
+    for table in (w.cat_table, w.inv_table):
+        assert not w.selected_ids(table) and table.currentItem() is None
+    assert w.active_item_id is None and not w.has_pending_quantity()
+    assert not w.big_icon.toolTip() and not w.quantity_note.toolTip()
+    w.add_bulk.click()
+    assert w.core.save.bytes() == ng_plus_save_bytes
+    app.processEvents()
+    cell = w.cat_table.item(0,0)
+    QTest.mouseClick(w.cat_table.viewport(),Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     w.cat_table.visualItemRect(cell).center())
+    assert w.active_item_id == cell.data(Qt.ItemDataRole.UserRole)
+    assert w.apply_btn.isEnabled()
+
+
+def test_cancel_invalid_file_and_deferred_startup_preserve_current_save(window, tmp_path):
+    w = window
+    w.cat_table.selectRow(0)
+    w.qty.setValue(39)
+    current = w.core.save
+    w.core.settings['auto_latest'] = True
+    with patch.object(w.core, 'latest') as latest:
+        w.initial_load()
+        latest.assert_not_called()
+    from PySide6.QtWidgets import QMessageBox
+    for path in ('', str(tmp_path/'not_a_save.dat')):
+        with patch('qt_window.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes), \
+                patch('qt_window.QFileDialog.getOpenFileName', return_value=(path,'')), \
+                patch('qt_window.QMessageBox.warning'):
+            w.open_save_dialog()
+        assert w.core.save is current and w.qty.value() == 39 and w.has_pending_quantity()
+        assert w.selected_ids(w.cat_table) == [w.active_item_id]
+
+
+def test_layout_fits_desktop_and_preserves_selection(window, app):
+    from PySide6.QtCore import QSize
+    from PySide6.QtWidgets import QScrollArea
+    w = window
+    w.initial_load_timer.stop()
+    w.cat_table.selectAll()
+    w.qty.setValue(999)
+    w.resize(1280,720)
+    app.processEvents()
+    assert w.cat_table.horizontalHeaderItem(3).text() == 'Кол-во'
+    assert w.add_one.width() >= 70 and w.add_bulk.width() >= 120
+    assert w.del_bulk.width() >= 210
+    assert w.add_bulk.geometry().right() < w.bulk_bar.width()
+    for bounds in [QSize(1092,582), QSize(910,485), QSize(1280,693)]:
+        w.fit_desktop(bounds)
+        app.processEvents()
+        scroll = w.centralWidget()
+        assert isinstance(scroll, QScrollArea) and scroll.widget() is w.canvas
+        assert w.width() <= bounds.width() and w.height() <= bounds.height()
+        assert scroll.verticalScrollBar().maximum() > 0
+        assert w.qty.value() == 999 and len(w.selected_ids(w.cat_table)) == 2
+        assert not w.canvas._scaled_wall.isNull()
+        w.show_toast('Не удалось сохранить настройки.', 'Could not save preferences.')
+        for at_end in (True,False):
+            for bar in (scroll.verticalScrollBar(), scroll.horizontalScrollBar()):
+                bar.setValue(bar.maximum() if at_end else 0)
+            app.processEvents()
+            assert w.notice.isVisible()
+            assert w.notice.parentWidget() is scroll.viewport()
+            assert scroll.viewport().rect().contains(w.notice.geometry())
+
+
+def test_navigation_keeps_draft_with_previous_selection_and_collapsed_categories(window):
+    w = window
+    w.tabinv.click()
+    row = next(i for i in range(w.inv_table.rowCount())
+               if w.inv_table.item(i,0).data(Qt.ItemDataRole.UserRole)==20)
+    w.inv_table.selectRow(row)
+    w.tabcat.click()
+    w.cat_table.selectRow(1)
+    assert w.active_item_id == 60
+    w.qty.setValue(997)
+    w.tabinv.click()
+    assert not w.selected_ids(w.inv_table)
+    w.tabcat.click()
+    assert w.active_item_id == 60 and w.qty.value() == 997 and w.has_pending_quantity()
+    w.cat_tree.collapseAll()
+    w.favorite_btn.click()
+    w.lang.setCurrentIndex(1)
+    assert all(not w.cat_tree.topLevelItem(n).isExpanded() for n in range(w.cat_tree.topLevelItemCount()))
+    assert w.core.quantity(60) == 24
+
+
+def test_partial_cache_failure_shows_warning_after_scan(window):
+    window.core.persistence_warning = 'catalog_english.json'
+    window._scan_succeeded = True
+    window.on_scan_finished()
+    assert 'не удалось сохранить' in window.notice.text()
+    assert 'catalog_english.json' in window.notice.toolTip()
+
+
+def test_long_file_label_and_quick_favorites_restore_selection(window, app):
+    w = window
+    w.core.source = w.core.source.with_name('save_' + 'X'*135 + '.dat')
+    w.refresh_save_labels()
+    app.processEvents()
+    assert w.rail_file.toolTip() == w.core.source.name
+    assert w.rail_file.text().endswith('.dat') and '…' in w.rail_file.text()
+    original = w.cat_tree.currentItem()
+    w.cat_quick_favorite.click()
+    assert not w.cat_tree.selectedItems()
+    w.cat_quick_favorite.click()
+    assert w.cat_tree.selectedItems() == [original]
+
+
+def test_demo_language_switch_does_not_scan_user_install(window,monkeypatch):
+    window.core.english = {}
+    monkeypatch.setattr(window.core, 'demo_mode', True, raising=False)
+    with patch.object(window, 'scan_game') as scan:
+        window.lang.setCurrentIndex(1)
+        scan.assert_not_called()
+
+
+def test_warnings_survive_language_and_favorite_changes(window):
+    window.show_item(20)
+    with patch('qt_backend.save_settings',side_effect=PermissionError('read-only')):
+        window.favorite()
+        assert 'Настройки не удалось' in window.notice.text()
+        window.lang.setCurrentIndex(1)
+        assert 'Preferences could not' in window.notice.text()
+    window.favorite()
+    assert not window.notice.toolTip()
+    assert error_text('Повторяющийся ID 10 в TBL','en') == 'Duplicate item ID 10 in TBL'
 
 
 def test_table_sorting_is_independent_and_matches_header(window):

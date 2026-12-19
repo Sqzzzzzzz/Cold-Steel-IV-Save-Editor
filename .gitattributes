@@ -10,4 +10,4 @@
 *.jpg binary
 *.ico binary
 # Preserve upstream license bytes so their provenance hashes survive checkout.
-licenses/** -text
+licenses/** -text whitespace=cr-at-eol

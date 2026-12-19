@@ -7,7 +7,7 @@ The project code retains its existing MIT license in `LICENSE`. That license doe
 | CPython | 3.14 series | PSF license and included third-party notices; [source](https://github.com/python/cpython/tree/3.14) |
 | PySide6 Essentials / Shiboken | 6.11.3 | LGPL v3 / GPL alternatives as stated upstream; [source](https://github.com/pyside/pyside-setup/tree/v6.11.3), [licensing](https://doc.qt.io/qtforpython-6/licenses.html) |
 | Qt | 6.11.3 | LGPL v3 and component-specific licenses; [Qt source](https://github.com/qt/qtbase/tree/v6.11.3), [third-party code](https://doc.qt.io/qt-6/qtcore-attribution.html) |
-| Pillow | 12.3.0 | HPND-style Pillow/PIL license and bundled library notices; [source](https://github.com/python-pillow/Pillow/tree/12.3.0) |
+| Pillow | 13.0.0 | HPND-style Pillow/PIL license and bundled library notices; [source](https://github.com/python-pillow/Pillow/tree/13.0.0) |
 | PyInstaller bootloader | 6.22.3 | GPL v2 with the upstream bootloader exception; [source](https://github.com/pyinstaller/pyinstaller/tree/v6.22.3) |
 | Original window icon | Installed Tcl/Tk icon | Tcl/Tk license; original artwork retained |
 

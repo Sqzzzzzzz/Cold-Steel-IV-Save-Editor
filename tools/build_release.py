@@ -27,6 +27,8 @@ def check_version():
 
 
 def build():
+    if not __debug__ or os.environ.get('PYTHONOPTIMIZE') not in (None, '', '0'):
+        raise RuntimeError('Release checks require assertions. Run without -O or PYTHONOPTIMIZE.')
     check_version()
     if os.name!='nt':raise RuntimeError('Build the Windows release on Windows')
     system_root=Path(os.environ['SystemRoot'])

@@ -2,9 +2,8 @@
 
 These files are a visual fallback, not a verified mapping of CS4 item sprites.
 
-Only icon-type artwork is downloaded.  The editor never modifies game files.
-All downloads occur on a worker thread in app.py.  No requests run on import.
-Downloaded icons are cached in %APPDATA% and usable offline after download.
+The Qt editor reads local artwork. Only the optional download helper contacts
+the wiki, and only when called explicitly. Game files are never modified.
 
 The small icons used by the game typically represent a *type* of item, rather
 than a unique image for every inventory ID.  Where an exact match is unknown,
@@ -21,7 +20,7 @@ import os
 from pathlib import Path
 import tempfile
 from urllib.parse import urlencode, urlparse, urlunparse, parse_qsl
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 import zlib
 
 from categories import category_of
@@ -261,9 +260,18 @@ def validate_png(data: bytes) -> bool:
     return False
 
 
+class _IconRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _authorized_icon_url(newurl):
+            raise ValueError('Недоверенный адрес изображения')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _read_url(url: str, max_bytes: int = MAX_DOWNLOAD_BYTES, opener=None) -> bytes:
-    opener = opener or urlopen
-    request = Request(url, headers={'User-Agent':'CS4InventoryEditor/5.5 (personal local icon caching; info: Kiseki Wiki)', 'Accept':'image/png,application/json;q=0.9,*/*;q=0.2'})
+    if not _authorized_icon_url(url):
+        raise ValueError('Недоверенный адрес изображения')
+    opener = opener or build_opener(_IconRedirects()).open
+    request = Request(url, headers={'User-Agent':'CS4InventoryEditor (personal local icon caching; info: Kiseki Wiki)', 'Accept':'image/png,application/json;q=0.9,*/*;q=0.2'})
     with opener(request, timeout=15) as response:
         payload = response.read(max_bytes+1)
     if len(payload)>max_bytes:
@@ -273,9 +281,14 @@ def _read_url(url: str, max_bytes: int = MAX_DOWNLOAD_BYTES, opener=None) -> byt
 
 def _authorized_icon_url(url: str) -> bool:
     """MediaWiki API supplies download URLs; never follow arbitrary domains."""
-    info=urlparse(url)
-    host=(info.hostname or '').lower()
-    return info.scheme == 'https' and (host=='static.wikia.nocookie.net' or host.endswith('.wikia.nocookie.net') or host=='kiseki.fandom.com')
+    try:
+        info = urlparse(url)
+        if info.scheme != 'https' or info.username is not None or info.port not in (None, 443):
+            return False
+        host = info.hostname or ''
+    except ValueError:
+        return False
+    return host.endswith('.wikia.nocookie.net') or host == 'kiseki.fandom.com'
 
 
 
@@ -341,7 +354,7 @@ def _ensure_png(data: bytes) -> bytes:
         raise ValueError(f'{description}: для больших изображений и WebP необходим Pillow. '
                          'Установите: py -3 -m pip install Pillow') from exc
     try:
-        with Image.open(io.BytesIO(data)) as img:
+        with Image.open(io.BytesIO(data), formats=('PNG', 'JPEG', 'GIF', 'WEBP')) as img:
             w,h=img.size
             if not (0 < w <= MAX_INPUT_DIMENSION and 0 < h <= MAX_INPUT_DIMENSION
                     and w*h <= MAX_INPUT_PIXELS):
@@ -355,7 +368,7 @@ def _ensure_png(data: bytes) -> bytes:
             if validate_png(normalized):
                 return normalized
             raise ValueError('Преобразование привело к недопустимому PNG')
-    except (OSError,UnidentifiedImageError) as exc:
+    except (OSError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
         raise ValueError(f'Не удалось прочитать {description}: {exc}') from exc
 
 
@@ -386,14 +399,21 @@ def _lookup_images(files: dict[str,str], opener=None) -> dict[str,list[str]]:
                          'titles':titles,'format':'json','formatversion':2})
         raw=_read_url(API_URL+'?'+query, 250_000, opener=opener)
         response=json.loads(raw.decode('utf-8'))
+        if not isinstance(response,dict):
+            raise ValueError('Неверный формат ответа MediaWiki API')
         if response.get('error'):
             raise ValueError(f"Ошибка MediaWiki API: {response['error']}")
-        pages=response.get('query',{}).get('pages',[])
+        query_data = response.get('query')
+        if not isinstance(query_data,dict) or not isinstance(query_data.get('pages'),list):
+            raise ValueError('Неверный формат ответа MediaWiki API')
+        pages=query_data['pages']
         for page in pages:
+            if not isinstance(page,dict):
+                raise ValueError('Неверный формат ответа MediaWiki API')
             normalized=str(page.get('title','')).removeprefix(FILE_PREFIX).replace('_',' ')
             filename=wanted.get(normalized.casefold())
             infos=page.get('imageinfo',[])
-            if not infos or not filename:
+            if not filename or not isinstance(infos,list) or not infos or not isinstance(infos[0],dict):
                 continue
             info=infos[0]
             candidates=[]
@@ -433,7 +453,7 @@ def download_original_icons(folder: Path | None=None, opener=None, progress=None
     if to_find:
         try:
             urls=_lookup_images(to_find,opener=opener)
-        except (OSError, ValueError, KeyError, TypeError, UnicodeError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
             return 0, [f'Не удалось получить список иконок: {exc}']
         def download_one(filename):
             candidates=urls.get(filename,[])
@@ -515,7 +535,11 @@ def import_original_icons(source_dir: Path, dest_dir: Path|None=None) -> tuple[i
         if not is_id and file.name not in allowed:
             continue
         try:
-            png=_ensure_png(file.read_bytes())
+            with file.open('rb') as stream:
+                data = stream.read(MAX_DOWNLOAD_BYTES + 1)
+            if len(data) > MAX_DOWNLOAD_BYTES:
+                raise ValueError('Слишком большой файл изображения')
+            png=_ensure_png(data)
         except (OSError,ValueError):
             skipped.append(file.name)
             continue

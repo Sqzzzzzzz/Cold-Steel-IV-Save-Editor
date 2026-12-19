@@ -1,5 +1,21 @@
 # Validation / Проверки
 
+## 1.1.1 · Local candidate / Локальная сборка · 2026-12-19
+
+| Check / Проверка | Result / Результат |
+|---|---|
+| Windows 11 x64, CPython 3.10.22, 3.11.18, 3.12.10, 3.13.18, 3.14.4 | 243 tests and 6 subtests passed per interpreter with the reference save / 243 теста и 6 подтестов на каждой версии с эталонным файлом |
+| Windows EXE, PyInstaller 6.22.3, Python 3.14.4, PySide6 6.11.3, Pillow 13.0.0 | Source and EXE self-tests, demo, ZIP and SHA-256 passed / Самопроверки, демо, архив и SHA-256 прошли |
+| 14 isolated save copies / 14 копий сохранений | 1,400 batches with CRC and non-inventory byte checks / 1 400 серий правок с проверкой CRC и байтов вне инвентаря |
+| Qt RU/EN | 18 scenario groups, 7 size/scale combinations, 200 search/sort cycles / 18 групп сценариев, 7 сочетаний размера и масштаба, 200 циклов поиска и сортировки |
+| 1.1.0 → 1.1.1 | Local release responses, real candidate EXE, retry and rollback passed / Проверены локальные ответы сервера, настоящий EXE, повтор и откат |
+
+These checks covered the local build before publication. The EXE is unsigned. No game or Steam session was started. Carryover data was tested on synthetic NG+ samples. Windows 10 and a clean Windows installation without Python were not tested.
+
+Эти проверки проводились на локальной сборке до публикации. EXE без цифровой подписи. Игра и Steam не запускались. Данные переноса проверены на синтетических образцах NG+. Отдельные прогоны на Windows 10 и чистой системе без Python не проводились.
+
+## Historical checks / Архивные проверки
+
 **v1.0.0 · 5 November / 5 ноября 2026**
 
 | Check / Проверка | Result / Результат |

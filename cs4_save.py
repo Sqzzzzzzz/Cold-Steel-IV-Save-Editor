@@ -12,6 +12,7 @@ The owner confirmed in-game loading and inventory correctness before v1.0.0.
 from __future__ import annotations
 
 import hashlib
+import struct
 import zlib
 from pathlib import Path
 from dataclasses import dataclass
@@ -19,7 +20,9 @@ from catalog_visibility import NON_INVENTORY_ITEM_IDS
 
 SAVE_SIZE = 0x1656A8  # 1,463,976 bytes, NISA PC GameData (3, 2)
 TABLE_OFFSET = 0x36F1C
-RECORD_SIZE = 32
+_RECORD = struct.Struct('<HH28s')
+RECORD_SIZE = _RECORD.size
+_EMPTY_TAIL = bytes(RECORD_SIZE - 4)
 RECORD_COUNT = 2048
 TABLE_END = TABLE_OFFSET + RECORD_SIZE * RECORD_COUNT  # 0x46F1C
 INVENTORY_STORAGE_SLOTS = 6144  # Includes the additional stored inventories.
@@ -40,14 +43,14 @@ def save_checksum(data: bytes | bytearray) -> int:
     Source: SenPatcher native/sentools/save_checksum_fix/save_checksum_fix.cpp.
     """
     seed = (len(data) - 16) ^ 0xffffffff
-    return (zlib.crc32(data[16:], seed) ^ 0xffffffff) & 0xffffffff
+    return (zlib.crc32(memoryview(data)[16:], seed) ^ 0xffffffff) & 0xffffffff
 
 
 class SaveFormatError(ValueError):
     """A save doesn't match the measured Cold Steel IV inventory layout."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Item:
     slot: int
     item_id: int
@@ -59,9 +62,11 @@ class CS4Save:
         if not isinstance(data, bytes):
             raise TypeError('Expected raw .dat bytes')
         self._validate_header(data)
-        self._original = data
-        self._data = bytearray(data)
-        self._validate_table(self._data)
+        self._validate_table(data)
+        # Published snapshots are immutable. Edits build a private bytearray
+        # first and replace the entire snapshot only after validation.
+        self._original = self._data = data
+        self._indexed_data: bytes | None = None
 
     @classmethod
     def from_file(cls, path: str | Path) -> 'CS4Save':
@@ -96,12 +101,9 @@ class CS4Save:
         seen = set()
         empty_started = False
         empty_count = 0
-        for slot in range(RECORD_COUNT):
-            p = TABLE_OFFSET + slot * RECORD_SIZE
-            rec = data[p:p + RECORD_SIZE]
-            item_id = int.from_bytes(rec[:2], 'little')
-            qty = int.from_bytes(rec[2:4], 'little')
-            if rec[4:] != bytes(28):
+        table = memoryview(data)[TABLE_OFFSET:TABLE_END]
+        for slot, (item_id, qty, tail) in enumerate(_RECORD.iter_unpack(table)):
+            if tail != _EMPTY_TAIL:
                 raise SaveFormatError(f'Неизвестные данные в записи инвентаря №{slot}; запись отменена')
             if item_id == EMPTY_ID:
                 if qty != 0:
@@ -119,23 +121,36 @@ class CS4Save:
         if empty_count < 16:
             raise SaveFormatError('Не найдена достаточная область свободных слотов инвентаря')
 
-    def items(self) -> list[Item]:
-        result = []
-        for slot in range(RECORD_COUNT):
-            pos = TABLE_OFFSET + slot * RECORD_SIZE
-            item_id = int.from_bytes(self._data[pos:pos+2], 'little')
+    def _ensure_index(self) -> None:
+        data = self._data
+        if self._indexed_data is data:
+            return
+        table = memoryview(data)[TABLE_OFFSET:TABLE_END]
+        rows = []
+        for slot, (item_id, qty, _) in enumerate(_RECORD.iter_unpack(table)):
             if item_id == EMPTY_ID:
                 break
-            qty = int.from_bytes(self._data[pos+2:pos+4], 'little')
-            result.append(Item(slot, item_id, qty))
-        return result
+            rows.append(Item(slot, item_id, qty))
+        self._rows = tuple(rows)
+        self._quantities = {row.item_id: row.quantity for row in rows}
+        self._indexed_data = data if isinstance(data, bytes) else None
+
+    @property
+    def inventory(self) -> tuple[Item, ...]:
+        """Immutable rows, shared across repeated reads of the same snapshot."""
+        self._ensure_index()
+        return self._rows
+
+    def items(self) -> list[Item]:
+        return list(self.inventory)
 
     def get_quantity(self, item_id: int) -> int:
-        return next((item.quantity for item in self.items() if item.item_id == item_id), 0)
+        self._ensure_index()
+        return self._quantities.get(item_id, 0)
 
     @property
     def occupied_count(self) -> int:
-        return len(self.items())
+        return len(self.inventory)
 
     @property
     def changed(self) -> bool:
@@ -147,15 +162,21 @@ class CS4Save:
 
     @property
     def changed_bytes(self) -> int:
-        return sum(a != b for a, b in zip(self._original, self._data))
+        return _different_bytes(self._original, self._data, 0, SAVE_SIZE)
 
     def reset(self):
-        self._data = bytearray(self._original)
+        self._data = self._original
 
-    def _write_record(self, slot: int, item_id: int, qty: int) -> None:
-        pos = TABLE_OFFSET + slot * RECORD_SIZE
-        self._data[pos:pos+RECORD_SIZE] = (
-            item_id.to_bytes(2, 'little') + qty.to_bytes(2, 'little') + bytes(28))
+    def restore(self, snapshot: bytes) -> None:
+        """Restore an undo entry without changing the opened file's baseline."""
+        if not isinstance(snapshot, bytes):
+            raise TypeError('Expected raw .dat bytes')
+        self._validate_header(snapshot)
+        self._validate_table(snapshot)
+        if (snapshot[16:TABLE_OFFSET] != self._original[16:TABLE_OFFSET] or
+                snapshot[TABLE_END:] != self._original[TABLE_END:]):
+            raise SaveFormatError('Undo snapshot belongs to another save.')
+        self._data = snapshot
 
     def set_quantity(self, item_id: int, qty: int):
         # Use the same transactional validator for single and batch edits.
@@ -183,7 +204,7 @@ class CS4Save:
                 raise ValueError(f'Количество должно быть в диапазоне 0–{limit}')
             if item_id in NON_INVENTORY_ITEM_IDS and qty > 0:
                 raise ValueError('ID 249 нельзя добавлять в обычный инвентарь; существующую запись можно удалить количеством 0')
-        old = self.items()
+        old = self.inventory
         old_ids = {entry.item_id for entry in old}
         kept = [(entry.item_id, changes.get(entry.item_id, entry.quantity))
                 for entry in old if changes.get(entry.item_id, entry.quantity) > 0]
@@ -206,7 +227,7 @@ class CS4Save:
                 EMPTY_ID.to_bytes(2, 'little') + bytes(RECORD_SIZE - 2))
         self._validate_table(candidate)
         candidate[12:16] = save_checksum(candidate).to_bytes(4, 'little')
-        self._data = candidate
+        self._data = bytes(candidate)
 
     def bytes(self) -> bytes:
         self._validate_header(self._data)
@@ -220,6 +241,17 @@ def read_catalog(path: str | Path) -> dict[int, str]:
     return {item_id: item['name'] for item_id, item in load_external_catalog(path).items()}
 
 
+def _different_bytes(a: bytes, b: bytes, start: int, end: int) -> int:
+    """Skip identical pages before counting differences byte by byte."""
+    count = 0
+    for pos in range(start, end, 4096):
+        stop = min(pos + 4096, end)
+        left, right = a[pos:stop], b[pos:stop]
+        if left != right:
+            count += sum(x != y for x, y in zip(left, right, strict=True))
+    return count
+
+
 def get_diff_summary(a: bytes, b: bytes) -> dict[str, object]:
     x = CS4Save(a)
     y = CS4Save(b)
@@ -229,5 +261,7 @@ def get_diff_summary(a: bytes, b: bytes) -> dict[str, object]:
         'added': [(i, bmap[i]) for i in sorted(bmap.keys() - amap.keys())],
         'removed': [(i, amap[i]) for i in sorted(amap.keys() - bmap.keys())],
         'modified': [(i, amap[i], bmap[i]) for i in sorted(amap.keys() & bmap.keys()) if amap[i] != bmap[i]],
-        'other_changed_bytes': sum(a[i] != b[i] for i in range(len(a)) if not (TABLE_OFFSET <= i < TABLE_END or 12 <= i < 16)),
+        'other_changed_bytes': (_different_bytes(a, b, 0, 12) +
+                                _different_bytes(a, b, 16, TABLE_OFFSET) +
+                                _different_bytes(a, b, TABLE_END, SAVE_SIZE)),
     }

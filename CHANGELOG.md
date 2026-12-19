@@ -1,5 +1,14 @@
 # Changelog / История изменений
 
+## 1.1.1 — 2026-12-19
+
+- Reset selection between saves, verify staged files, protect CSV exports and keep partial English imports across restarts.
+- Improve inventory performance, correct weapon metadata and fix small-screen navigation, update validation and Windows startup scripts.
+- При смене сохранения сбрасывается выделение. Добавлены проверка временного файла, защита CSV и сохранение частичного английского импорта.
+- Ускорены операции с инвентарём. Исправлены характеристики оружия, навигация на небольших экранах, проверка обновлений и запуск из BAT.
+
+[Full notes / Подробности](docs/releases/v1.1.1.md)
+
 ## 1.1.0 — 2026-12-16
 
 **English**

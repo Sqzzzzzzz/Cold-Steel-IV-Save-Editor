@@ -5,9 +5,8 @@ import hashlib
 import json
 from pathlib import Path
 from catalog_core import resource_path
-from categories import category_of
 from game_icons import (
-    GAME_ICON_FILES, MASTER_QUARTZ_FILES, EXACT_ITEM_ICON_FILES,
+    GAME_ICON_FILES,
     OFFICIAL_SPECIAL_ICONS, icon_key, special_local_icon_key,
     icon_cache_dir, validate_file, master_quartz_art,
 )

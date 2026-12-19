@@ -24,7 +24,12 @@ def save_directories(last_directory: str | Path | None = None,
     home = Path(home) if home is not None else Path(os.environ.get('USERPROFILE') or Path.home())
     choices = [home / 'Saved Games' / 'FALCOM' / 'ed8_psv4']
     if last_directory:
-        choices.append(Path(last_directory).expanduser())
+        try:
+            choices.append(Path(last_directory).expanduser())
+        except RuntimeError:
+            # An unknown ~user in an old profile must not prevent discovery
+            # in the valid game and redirected Saved Games folders.
+            pass
     if os.environ.get('SAVEDGAMES'):
         choices.append(Path(os.environ['SAVEDGAMES']) / 'FALCOM' / 'ed8_psv4')
     # Desktop users may have a redirected Saved Games path configured in registry.

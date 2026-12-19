@@ -1,9 +1,10 @@
+import io
+import json
 import struct
-from pathlib import Path
 import pytest
 from catalog_core import parse_item_tbl, save_catalog_json,load_catalog_json
 from catalog_visibility import is_visible_item
-from game_icons import icon_key, icon_file_for_item
+from game_icons import icon_key
 from original_item_icons import original_icon_for_item
 
 
@@ -137,8 +138,191 @@ def test_small_stock_dlc_tables_are_recognized_as_english():
     assert catalog_locale({3805:{'name':'Qilin Dress','description':'Платье в восточном стиле.'}})=='ru'
 @pytest.mark.parametrize('character',[[],{},'10',True,-1,65536])
 def test_invalid_json_character_is_rejected(tmp_path,character):
-    import json
-    from catalog_core import load_catalog_json
     path=tmp_path/'catalog.json'
     path.write_text(json.dumps({'items':[{'id':42,'name':'Weapon','category':'weapon','character':character}]}),encoding='utf-8')
     with pytest.raises(ValueError,match='персонаж'):load_catalog_json(path)
+
+
+@pytest.mark.parametrize('code,category', [(0x88, 'material'), (0xd8, 'ingredient')])
+def test_ore_and_special_ingredients_follow_both_installed_tables(code, category):
+    row = native_item(category=code, name='Different translation', character=65535)
+    assert parse_item_tbl(native_table(('item', row)))[42]['category'] == category
+
+
+def test_localized_stance_descriptions_do_not_change_weapon_stats():
+    first = native_item(i=1231, character=10, description='Положение 1', stats=[1290, 104]+[0]*8)
+    second = native_item(i=1231, character=10, description='Положение 2', stats=[1265]+[0]*9)
+    parsed = parse_item_tbl(native_table(('item', first), ('item', second)))
+    assert parsed[1231]['description'] == 'Положение 1'
+    assert parsed[1231]['stats'] == {'STR': 1290, 'DEF': 104}
+
+
+def test_unrelated_duplicate_cannot_silently_replace_same_named_item():
+    rows = native_table(('item', native_item()), ('item', native_item(category=0xc1)))
+    with pytest.raises(ValueError, match='Повторяющийся ID'):
+        parse_item_tbl(rows)
+
+
+def test_magic_help_with_zero_effect_flag_group(tmp_path):
+    from quartz_details import enrich_english_descriptions
+    # Match the group order and the empty magic_effflag group used by CS4 PC.
+    body = struct.pack('<HH', 42, 65535) + b'BEDN\0' + bytes(103) + b'Ani\0Spell\0Restores HP.\0'
+    header = struct.pack('<HI', 1, 3) + b'magic\0' + struct.pack('<I', 1)
+    header += b'magic_effflag\0' + bytes(4) + b'btcalc\0' + bytes(4)
+    (tmp_path/'t_magic.tbl').write_bytes(header + b'magic\0' + struct.pack('<H', len(body)) + body)
+    catalog = {22: {'kind': 'quartz', 'name': 'English quartz', 'description': '◆', 'arts': [42]}}
+    enrich_english_descriptions(catalog, tmp_path)
+    assert catalog[22]['generated_description'] == 'Spell\nRestores HP.'
+    assert catalog[22]['description'] == '◆'
+
+
+@pytest.mark.parametrize('file', ['catalog_scanned.json', 'catalog_english.json',
+                                  'catalog_overrides.json', 'settings.json'])
+def test_deeply_nested_json_never_prevents_startup(tmp_path, monkeypatch, file):
+    from game_scan import config_dir
+    from qt_backend import EditorCore
+    monkeypatch.setenv('APPDATA', str(tmp_path))
+    config_dir().mkdir()
+    path = config_dir()/file
+    raw = b'['*50000 + b']'*50000
+    path.write_bytes(raw)
+    core = EditorCore()
+    assert core.catalog == {} and core.language == 'ru'
+    assert path.read_bytes() == raw
+
+
+def test_invalid_profile_paths_dont_break_preferences(tmp_path, monkeypatch):
+    from game_scan import config_dir, load_settings
+    from qt_backend import EditorCore
+    monkeypatch.setenv('APPDATA', str(tmp_path))
+    config_dir().mkdir()
+    path = config_dir()/'settings.json'
+    path.write_text(json.dumps({'game_root': '\ud800', 'save_directory': 'dir\0name',
+                                'favorites': [12, 12, 9999, '20', True, -1],
+                                'recents': ['14', 12, 14], 'auto_update_check': False}),
+                    encoding='utf-8-sig')
+    core = EditorCore()
+    core.set_language('en')
+    settings = load_settings()
+    assert settings['game_root'] == settings['save_directory'] == ''
+    assert settings['favorites'] == [12, 20] and settings['recents'] == [14, 12]
+    assert settings['language'] == 'en' and not settings['auto_update_check']
+
+
+@pytest.mark.parametrize('field', ['name', 'description', 'generated_description', 'note'])
+def test_cache_rejects_unpaired_surrogates_before_merge(tmp_path, field):
+    path = tmp_path/'catalog.json'
+    row = {'id': 42, 'name': 'Item', 'generated_description_locale': 'en', field: '\ud800'}
+    path.write_text(json.dumps([row]), encoding='utf-8')
+    with pytest.raises(ValueError, match='Неверная запись'):
+        load_catalog_json(path)
+
+
+def test_semicolon_csv_with_commas_in_description(tmp_path):
+    from catalog_core import parse_csv
+    path = tmp_path/'items.csv'
+    path.write_text('ID;Item;Description\n"42";Sword;STR, ATS, HP\n', encoding='utf-8-sig')
+    assert parse_csv(path)[42] == {'id': 42, 'name': 'Sword', 'description': 'STR, ATS, HP'}
+
+
+@pytest.mark.parametrize('bad_url', [
+    'https://example.invalid/x.png', 'http://kiseki.fandom.com/x.png',
+    'https://user@kiseki.fandom.com/x.png', 'https://kiseki.fandom.com:2222/x.png',
+])
+def test_icon_requests_and_redirects_use_the_same_allowlist(bad_url):
+    from urllib.request import Request
+    from game_icons import API_URL, _IconRedirects, _read_url
+    with pytest.raises(ValueError):
+        _read_url(bad_url, opener=lambda *args, **kwargs: pytest.fail('Unexpected network request'))
+    handler = _IconRedirects()
+    with pytest.raises(ValueError):
+        handler.redirect_request(Request(API_URL), None, 302, '', {}, bad_url)
+    allowed = 'https://static.wikia.nocookie.net/item.png'
+    assert handler.redirect_request(Request(API_URL), None, 302, '', {}, allowed).full_url == allowed
+
+
+@pytest.mark.parametrize('response', [None, {'query': None}, {'query': {'pages': [None]}},
+                                      {'query': {'pages': [{'title': 'File:X.png', 'imageinfo': [None]}]}}])
+def test_malformed_wiki_response_keeps_cache_untouched(tmp_path, response):
+    from game_icons import download_original_icons
+    def opener(request, timeout):
+        return io.BytesIO(json.dumps(response).encode())
+    added, errors = download_original_icons(tmp_path, opener=opener, mapping={'test': 'X.png'})
+    assert not added and errors and not list(tmp_path.iterdir())
+
+
+def test_large_icon_import_stops_before_decoding(tmp_path, monkeypatch):
+    import game_icons
+    (tmp_path/'42.png').write_bytes(bytes(1025))
+    monkeypatch.setattr(game_icons, 'MAX_DOWNLOAD_BYTES', 1024)
+    monkeypatch.setattr(game_icons, '_ensure_png', lambda data: pytest.fail('Oversized file decoded'))
+    assert game_icons.import_original_icons(tmp_path, tmp_path/'cache') == (0, ['42.png'])
+
+
+def test_escaped_surrogate_pair_survives_utf8_roundtrip(tmp_path):
+    row = {'id': 42, 'name': 'Special \U0001f48e'}
+    path = tmp_path/'catalog.json'
+    path.write_text(json.dumps([row]), encoding='utf-8')
+    save_catalog_json(path, load_catalog_json(path))
+    assert load_catalog_json(path) == {42: row}
+
+
+def test_merging_catalog_cannot_publish_an_unreadable_cache(tmp_path, monkeypatch):
+    path = tmp_path/'catalog.json'
+    path.write_bytes(b'[]')
+    monkeypatch.setattr('catalog_core.MAX_CATALOG_BYTES', 80)
+    with pytest.raises(ValueError, match='Каталог слишком большой'):
+        save_catalog_json(path, {1: {'id': 1, 'name': 'Я'*40}})
+    assert path.read_bytes() == b'[]'
+
+
+@pytest.mark.parametrize('interrupted', [False, True])
+def test_profile_migration_cannot_overwrite_concurrent_edits_or_publish_partial_files(
+        tmp_path, monkeypatch, interrupted):
+    from beta_config import STABLE_FOLDER, beta_dir, seed_beta_profile
+    monkeypatch.setenv('APPDATA', str(tmp_path))
+    original = tmp_path/STABLE_FOLDER/'settings.json'
+    original.parent.mkdir()
+    original.write_bytes(b'{"language":"ru"}')
+    target = beta_dir()/original.name
+
+    def copy(source, stage):
+        stage.write_bytes(b'{"lang')
+        if interrupted:
+            raise OSError('Interrupted migration')
+        target.write_bytes(b'{"language":"en","favorites":[42]}')
+        stage.write_bytes(source.read_bytes())
+
+    monkeypatch.setattr('beta_config.shutil.copyfile', copy)
+    if interrupted:
+        with pytest.raises(OSError, match='Interrupted migration'):
+            seed_beta_profile()
+        assert not list(beta_dir().iterdir())
+    else:
+        seed_beta_profile()
+        assert target.read_bytes() == b'{"language":"en","favorites":[42]}'
+        assert list(beta_dir().iterdir()) == [target]
+    assert original.read_bytes() == b'{"language":"ru"}'
+
+
+@pytest.mark.parametrize('full', [False, True])
+def test_game_data_audit_handles_clear_data_and_full_inventory(tmp_path, monkeypatch, full, ng_plus_save_bytes):
+    from cs4_save import CS4Save, RECORD_COUNT
+    from tools import audit_game_data
+    monkeypatch.setenv('APPDATA', str(tmp_path/'profile'))
+    table = tmp_path/'t_item.tbl'
+    table.write_bytes(native_table(('item', native_item())))
+    source = tmp_path/'save001.dat'
+    save = CS4Save(ng_plus_save_bytes)
+    save.set_quantities({entry.item_id: 0 for entry in save.items()})
+    if full:
+        save.set_quantities({3000+i: 1 for i in range(RECORD_COUNT-16)})
+    before = save.bytes()
+    source.write_bytes(before)
+    output = tmp_path/'report'
+    monkeypatch.setattr('sys.argv', ['audit', '--table', str(table), '--save', str(source), '--output', str(output)])
+    audit_game_data.main()
+    report = json.loads((output/'CS4_GAME_DATA_CHECK.json').read_text(encoding='utf-8'))
+    assert report['saves'][0]['random_batches'] == 100
+    assert report['saves'][0]['copy_backup_reopen'] == 'PASS'
+    assert source.read_bytes() == before

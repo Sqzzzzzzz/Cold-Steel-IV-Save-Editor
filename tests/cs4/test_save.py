@@ -1,4 +1,3 @@
-import hashlib
 from pathlib import Path
 import os
 import struct
@@ -7,6 +6,8 @@ import pytest
 from cs4_save import (CS4Save, SaveFormatError, SAVE_SIZE,TABLE_OFFSET,TABLE_END,
                       RECORD_COUNT,RECORD_SIZE, EMPTY_ID,save_checksum,get_diff_summary)
 from preview_demo import synthetic_demo_save
+from edit_changes import EditChanges
+from save_scan import save_directories
 
 
 def checksum_bitwise(body):
@@ -137,3 +138,89 @@ def test_public_real_cs4_regression_sample(tmp_path):
     assert CS4Save.from_file(target).get_quantity(0)==65
     assert get_diff_summary(raw,target.read_bytes())['other_changed_bytes']==0
     assert path.read_bytes()==raw
+
+
+def test_missing_profile_user_does_not_hide_default_save_directory(tmp_path, monkeypatch):
+    # Redirected Windows profiles need not have the same basename as USERNAME.
+    monkeypatch.setenv('USERPROFILE', str(tmp_path / 'redirected'))
+    monkeypatch.setenv('USERNAME', 'player')
+    game = tmp_path / 'Saved Games' / 'FALCOM' / 'ed8_psv4'
+    game.mkdir(parents=True)
+    assert game in save_directories('~no_such_cs4_user/missing', home=tmp_path)
+
+
+def test_inventory_cache_is_isolated_and_tracks_each_snapshot(ng_plus_save_bytes):
+    save = CS4Save(ng_plus_save_bytes)
+    entries = save.items()
+    initial = save.inventory
+    entries.clear()
+    assert save.inventory is initial
+    assert save.occupied_count == len(initial) == len(save.items())
+    assert save.get_quantity(60) == 268
+    changes = EditChanges()
+    save.set_quantities({60: 999, 20: 0, 65534: 4})
+    assert save.inventory is not initial and save.occupied_count == len(initial)
+    assert save.get_quantity(20) == 0 and save.get_quantity(65534) == 4
+    changes.refresh(save)  # First review can also occur after the first edit.
+    assert changes.before[60] == 268 and changes.current[60] == 999
+    assert changes.counts() == {'added': 1, 'removed': 1, 'modified': 1}
+    reviewed = changes.changes
+    save.set_quantity(60, 999)
+    with pytest.raises(ValueError):
+        save.set_quantities({60: 500, 20: 100})
+    changes.refresh(save)
+    assert changes.changes is reviewed and save.get_quantity(60) == 999
+
+    snapshot = save.bytes()
+    save.set_quantity(60, 1)
+    changes.refresh(save)
+    assert changes.current[60] == 1
+    save.restore(snapshot)
+    changes.refresh(save)
+    assert changes.current[60] == save.get_quantity(60) == 999
+    save.reset()
+    changes.refresh(save)
+    assert not changes.changes and not changes.reordered
+    assert save.inventory == initial and save.bytes() == ng_plus_save_bytes
+
+    changes.refresh(CS4Save(snapshot))
+    assert changes.before[60] == 999 and not changes.changes
+    changes.refresh(None)
+    assert not changes.before and not changes.current
+
+
+def test_undo_rejects_bad_snapshot_without_losing_edits_or_history(tmp_path, monkeypatch):
+    from qt_backend import EditorCore
+    monkeypatch.setenv('APPDATA', str(tmp_path / 'profile'))
+    path = tmp_path / 'save001.dat'
+    path.write_bytes(synthetic_demo_save())
+    core = EditorCore()
+    core.open_file(path)
+    core.change({60: 999})
+    edited = core.save.bytes()
+    foreign = bytearray(edited)
+    foreign[TABLE_END + RECORD_SIZE] ^= 1
+    for bad in (bytes(foreign), refresh_crc(foreign)):
+        core.undo_stack.append(bad)
+        with pytest.raises(SaveFormatError):
+            core.undo()
+        assert core.save.get_quantity(60) == 999 and core.save.bytes() == edited
+        assert core.undo_stack.pop() == bad
+    assert core.undo() and not core.save.changed
+    assert core.save.get_quantity(60) == 24 and not core.undo_stack
+
+
+def test_diff_counts_page_boundaries_and_last_byte(ng_plus_save_bytes):
+    raw = ng_plus_save_bytes
+    save = CS4Save(raw)
+    save.set_quantities({60: 999, 65534: 3})
+    edited = save.bytes()
+    assert save.changed_bytes == sum(x != y for x, y in zip(raw, edited, strict=True))
+    outside = (16, TABLE_OFFSET - 1, TABLE_END, TABLE_END + 4095,
+               TABLE_END + 4096, SAVE_SIZE - 1)
+    data = bytearray(edited)
+    for offset in outside:
+        data[offset] ^= 1
+    diff = get_diff_summary(raw, refresh_crc(data))
+    assert diff['other_changed_bytes'] == len(outside)
+    assert diff['added'] == [(65534, 3)] and diff['modified'] == [(60, 268, 999)]

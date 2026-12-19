@@ -54,7 +54,8 @@ def _verify_build(path: Path, version: str):
         subprocess.run([str(path), '--self-test', '--self-test-report', str(report)],
                        env=env, cwd=folder, timeout=90, check=True)
         result = json.loads(report.read_text(encoding='utf-8'))
-        if result.get('version') != version or not result.get('frozen') or result.get('status') != 'passed':
+        if (not isinstance(result, dict) or result.get('version') != version
+                or result.get('frozen') is not True or result.get('status') != 'passed'):
             raise ValueError('The downloaded editor failed its self-test')
 
 
@@ -124,8 +125,10 @@ def prepare_update(release, progress, cancelled) -> PreparedUpdate:
         raise RuntimeError('Installation requires the Windows EXE')
     folder = Path(tempfile.mkdtemp(prefix='.cs4-update-', dir=Path(sys.executable).parent))
     path = folder / EXECUTABLE
+    downloaded = False
     try:
         digest = download_update(release, path, progress, cancelled)
+        downloaded = True
         if cancelled():
             raise InterruptedError()
         if _digest(path) != digest:
@@ -136,6 +139,9 @@ def prepare_update(release, progress, cancelled) -> PreparedUpdate:
         return PreparedUpdate(path, digest)
     except BaseException:
         with suppress(OSError):
-            path.unlink(missing_ok=True)
+            # The downloader cleans up its own partial writes. On a collision
+            # the path belongs to another writer and must be left alone.
+            if downloaded:
+                path.unlink(missing_ok=True)
             folder.rmdir()
         raise

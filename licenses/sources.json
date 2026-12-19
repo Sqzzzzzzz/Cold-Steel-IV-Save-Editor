@@ -2,8 +2,8 @@
   "files": [
     {
       "file": "Pillow/LICENSE",
-      "source": "Pillow 12.3.0 distribution license",
-      "sha256": "4f7866a74802c6326f81faff59a56546b6aec2b10b91973e0e9308de95e79857"
+      "source": "Pillow 13.0.0 distribution license",
+      "sha256": "988ffe8ab3480b0f4e9a0ab2702bffd73d9fb6b47198043fb3ba101a62fac236"
     },
     {
       "file": "pyinstaller/COPYING.txt",

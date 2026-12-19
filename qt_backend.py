@@ -14,7 +14,6 @@ import hashlib
 import io
 import os
 from pathlib import Path
-import shutil
 import tempfile
 
 from beta_config import seed_beta_profile
@@ -154,8 +153,19 @@ class EditorCore:
         records=load_catalog_json(path) if path.suffix.lower()=='.json' else parse_item_tbl(path)
         if not english_catalog(records):
             raise ValueError('Select an original English catalog. This file contains Russian or another language.')
-        records={i:{**{k:v for k,v in self.catalog.get(i,{}).items()
-                        if not k.startswith('generated_description')},**r,'_locale':'en'} for i,r in records.items()}
+        # A names-only translation can reuse structural fields, never localized
+        # Russian prose. Mixing languages would invalidate the entire EN cache.
+        metadata = ('kind', 'category', 'type_code', 'character', 'element',
+                    'rarity', 'stats', 'arts', 'effects', '_source')
+        for i, record in records.items():
+            native = self.catalog.get(i, {})
+            inherited = {key: native[key] for key in metadata if key in native}
+            if path.suffix.lower() == '.json':
+                inherited.update(self.english.get(i, {}))
+            else:
+                # The native table already describes every stat for this item.
+                inherited = {k:v for k,v in inherited.items() if k == '_source'}
+            records[i] = {**inherited, **record, '_locale': 'en'}
         # A base-game table must not erase previously imported DLC translations.
         records={**self.english,**records}
         save_catalog_json(config_dir()/'catalog_english.json',records)
@@ -189,18 +199,30 @@ class EditorCore:
                 current['name']=prior['name']
                 current['description']=prior.get('description','')
                 current['_locale']='ru'
-            new_base[i]={**prior,**current}
-        # Restore verified custom Russian names rather than erase them on scan.
-        save_catalog_json(config_dir()/'catalog_scanned.json',new_base)
+            # Missing optional fields in a freshly scanned TBL mean that the
+            # old stats/arts are gone. User overrides are applied separately.
+            new_base[i]=current
         english_updates={i:record for i,record in result.items.items()
                          if record.get('_locale',detected_locale)=='en'}
         new_english={**self.english,**english_updates}
-        if english_updates:save_catalog_json(config_dir()/'catalog_english.json',new_english)
+        # A readable game can still be used with a read-only profile. Keep the
+        # current session consistent with all caches that could be written.
+        caches = {'catalog_scanned.json':new_base}
+        if english_updates:
+            caches['catalog_english.json'] = new_english
+        warnings = []
+        for name, items in caches.items():
+            try:
+                save_catalog_json(config_dir()/name, items)
+            except (OSError,ValueError) as error:
+                warnings.append(f'{name}: {error}')
         self.base=new_base
         self.english=new_english
         self.rebuild_catalog()
         self.settings['game_root']=str(root)
         self._save_preferences()
+        if warnings:
+            self.persistence_warning = '\n'.join(filter(None,[*warnings,self.persistence_warning]))
         self.last_scan=result
         return result
 
@@ -241,10 +263,8 @@ class EditorCore:
 
     def undo(self):
         if not self.save or not self.undo_stack:return False
-        snapshot=self.undo_stack.pop()
-        # CS4Save validates the entire restored structure.
-        CS4Save(snapshot)
-        self.save._data=bytearray(snapshot)
+        self.save.restore(self.undo_stack[-1])
+        self.undo_stack.pop()
         return True
 
     def reset(self):
@@ -276,7 +296,8 @@ class EditorCore:
     def export_csv(self, destination):
         if self.save is None or self.source is None:raise RuntimeError('No save loaded')
         destination=Path(destination).expanduser()
-        if not destination.suffix:destination=destination.with_suffix('.csv')
+        explicit_suffix = bool(destination.suffix)
+        if not explicit_suffix:destination=destination.with_suffix('.csv')
         destination=destination.resolve()
         if (destination==self.source.resolve() or
                 (destination.exists() and self.source.exists() and destination.samefile(self.source))):
@@ -286,8 +307,13 @@ class EditorCore:
         stream=io.StringIO(newline='')
         writer=csv.writer(stream);writer.writerow(['ID','Name','Qty'])
         for entry in self.save.items():
-            writer.writerow([entry.item_id,self.item_name(entry.item_id),entry.quantity])
-        self._atomic_write(destination,stream.getvalue().encode('utf-8-sig'))
+            name = self.item_name(entry.item_id)
+            # CSV quoting alone does not stop spreadsheets evaluating names
+            # supplied by a custom catalog as formulas.
+            if name.startswith(('\t', '\r', '\n')) or name.lstrip().startswith(('=', '+', '-', '@')):
+                name = "'" + name
+            writer.writerow([entry.item_id,name,entry.quantity])
+        self._atomic_write(destination,stream.getvalue().encode('utf-8-sig'), replace=explicit_suffix)
         return destination
 
     def overwrite_with_backup(self):
@@ -304,7 +330,7 @@ class EditorCore:
         stamp = datetime.now().strftime('%Y%m%d-%H%M%S-%f')
         backup = path.with_name(f'{path.stem}.{stamp}.bak')
 
-        with self._staged_write(path, payload) as staged, ExitStack() as locks:
+        with self._verified_write(path, payload) as (staged, verified), ExitStack() as locks:
             locked = None
             if os.name == 'nt':
                 from save_file_windows import locked_save
@@ -332,7 +358,7 @@ class EditorCore:
                     with backup.open('rb') as captured:
                         if captured.read(len(current) + 1) != current:
                             raise RuntimeError(conflict)
-                self._publish_new(staged, path)
+                self._publish_new(staged, path, verified)
             except BaseException as error:
                 try:
                     if locked is not None:
@@ -368,18 +394,33 @@ class EditorCore:
                 staged.unlink(missing_ok=True)
 
     @staticmethod
-    def _publish_new(staged: Path, path: Path):
-        if os.name == 'nt':
-            os.rename(staged, path)  # Windows rename fails if the destination exists.
+    def _publish_new(staged: Path, path: Path, verified=None):
+        if verified is not None:
+            verified.rename(path)
         else:
             os.link(staged, path)
 
-    def _atomic_write(self, path: Path, payload: bytes, *, replace=True):
-        with self._staged_write(path, payload) as staged:
-            if replace:
-                os.replace(staged, path)
+    @contextmanager
+    def _verified_write(self, path: Path, payload: bytes):
+        with self._staged_write(path, payload) as staged, ExitStack() as handles:
+            if os.name == 'nt':
+                # Keep the verified file locked through the rename.
+                from save_file_windows import locked_save
+                stream = handles.enter_context(locked_save(staged))
             else:
-                self._publish_new(staged, path)
+                stream = handles.enter_context(staged.open('rb'))
+            if stream.read(len(payload) + 1) != payload:
+                raise OSError('Temporary file verification failed. Write cancelled.')
+            yield staged, stream if os.name == 'nt' else None
+
+    def _atomic_write(self, path: Path, payload: bytes, *, replace=True):
+        with self._verified_write(path, payload) as (staged, verified):
+            if not replace:
+                self._publish_new(staged, path, verified)
+            elif verified is not None:
+                verified.rename(path, replace=True)
+            else:
+                os.replace(staged, path)
 
     def compare(self,path):
         if self.save is None:raise RuntimeError('No save loaded')

@@ -78,7 +78,8 @@ def read_item_help(path):
 def read_magic_help(path):
     result = {}
     ambiguous = set()
-    for kind, body in _entries(path, {'magic', 'magicbo', 'btcalc'}, 'magic'):
+    # The NISA PC header also declares an empty magic_effflag group.
+    for kind, body in _entries(path, {'magic', 'magicbo', 'magic_effflag', 'btcalc'}, 'magic'):
         if kind != 'magic':
             continue
         iid = struct.unpack_from('<H', body)[0]

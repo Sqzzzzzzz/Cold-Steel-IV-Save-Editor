@@ -72,6 +72,57 @@ class ReferenceHUD(unittest.TestCase):
         self.assertEqual(self.win.item_name.text(),'Kaleido')
         self.assertEqual(self.win.core.save.bytes(),original)
 
+    def test_long_unbroken_item_names_are_elided_and_available_in_full(self):
+        title=self.win.item_name
+        self.win.resize(1280,720)
+        self.app.processEvents()
+        for name in ('LongName'*19,'Название '+'Ж'*160+' EX'):
+            with self.subTest(name=name):
+                title.setText(name)
+                self.app.processEvents()
+                self.assertIn('…',title.text())
+                for line in title.text().splitlines():
+                    self.assertLessEqual(title.fontMetrics().horizontalAdvance(line),title.width())
+                self.assertEqual(title.toolTip(),name)
+                self.assertEqual(title.accessibleName(),name)
+        title.setText('Kaleido')
+        self.assertEqual(title.text(),'Kaleido')
+
+    def test_review_keeps_long_filename_and_unapplied_quantity_warning_readable(self):
+        from qt_changes_dialog import ChangesDialog
+        filename='save_'+'copy_'*36+'007.dat'
+        name='Ж'*150
+        self.win.core.source=self.win.core.source.with_name(filename)
+        self.win.show_item(3207)
+        self.win.qty.setValue(12)
+        with patch.object(self.win.core,'item_name',return_value=name):
+            dialog=ChangesDialog(self.win,'copy')
+        try:
+            dialog.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+            dialog.resize(650,380)
+            dialog.show()
+            self.app.processEvents()
+            self.assertIn('…',dialog.destination.text())
+            self.assertTrue(dialog.destination.text().endswith('007.dat'))
+            self.assertIn(filename,dialog.destination.toolTip())
+            self.assertLessEqual(dialog.destination.fontMetrics().horizontalAdvance(dialog.destination.text()),
+                                 dialog.destination.width())
+            self.assertIn('не будет записан',dialog.note.text())
+            self.assertIn(name,dialog.note.toolTip())
+            self.assertNotIn(name,dialog.note.text())
+            self.assertLessEqual(dialog.minimumSizeHint().width(),dialog.width())
+        finally:
+            dialog.reject()
+            dialog.deleteLater()
+
+    def test_focus_is_painted_for_tabs_and_icon_only_buttons(self):
+        for button in (self.win.tabcat,self.win.tabinv,self.win.help_button,self.win.favorite_btn):
+            with self.subTest(button=button):
+                with patch.object(button,'hasFocus',return_value=False):
+                    normal=button.grab().toImage()
+                with patch.object(button,'hasFocus',return_value=True):
+                    self.assertNotEqual(normal,button.grab().toImage())
+
 
 class DemoIsolation(unittest.TestCase):
     def test_preview_never_writes_user_profile_or_exports_synthetic_save(self):

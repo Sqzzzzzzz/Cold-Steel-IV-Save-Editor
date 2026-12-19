@@ -6,7 +6,11 @@ Small, focused fixes are welcome. Describe the observable problem, preserve the 
 
 ## Development
 
-Use x64 Python 3.10–3.14. Build releases with Python 3.14 on Windows:
+Use x64 Python 3.11–3.14 for development. Build releases with Python 3.14 on Windows.
+The source compatibility job for Python 3.10 uses the last compatible Pillow 12.3.0.
+Python 3.10 has reached end of life and lacks the image decoder fixes in
+[Pillow 13](https://pillow.readthedocs.io/en/stable/releasenotes/13.0.0.html).
+Avoid using that legacy environment with external images.
 
 ```powershell
 py -3.14 -m venv .qt-preview-venv

@@ -30,6 +30,10 @@ def run(app, report_path=None):
     previous = os.environ.get('APPDATA')
     window = None
     try:
+        if not __debug__:
+            raise RuntimeError('Self-test requires assertions. Run without -O or PYTHONOPTIMIZE.')
+        if report_path:
+            Path(report_path).parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='cs4-release-check-') as tmp:
             os.environ['APPDATA'] = tmp
             original = synthetic_demo_save()

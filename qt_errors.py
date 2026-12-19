@@ -2,6 +2,8 @@
 import re
 
 PAIRS={
+    'Undo snapshot belongs to another save.':'Снимок отмены относится к другому сохранению.',
+    'Temporary file verification failed. Write cancelled.':'Проверка временного файла не пройдена. Запись отменена.',
     'CSV export cannot overwrite the opened save.':'Экспорт CSV не может перезаписать открытое сохранение.',
     'Choose a .csv file for inventory export.':'Для экспорта инвентаря выберите файл .csv.',
     'Open a compatible save first':'Сначала откройте совместимое сохранение',
@@ -64,6 +66,7 @@ PATTERNS=[
  (r'Неверный UTF-8 для предмета ID (\d+)',r'Invalid UTF-8 for item ID \1'),
  (r'Конфликтующие названия для ID (\d+)',r'Conflicting item names for ID \1'),
  (r'Повторяющийся ID (\d+) в JSON-каталоге',r'Duplicate item ID \1 in the JSON catalog'),
+ (r'Повторяющийся ID (\d+) в TBL',r'Duplicate item ID \1 in TBL'),
  (r'Повреждённые флаги TBL, ID (\d+)',r'Invalid TBL flags for item ID \1'),
  (r'Неполная запись TBL, ID (\d+)',r'Incomplete TBL record for item ID \1'),
  (r'Незавершённые строки TBL, ID (\d+)',r'Unterminated TBL strings for item ID \1'),

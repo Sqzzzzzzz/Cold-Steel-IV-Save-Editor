@@ -74,11 +74,29 @@ def test_stable_release_comparison_and_localized_notes(github):
     assert client.check_for_update('1.0.0') is None
 
 
-def test_malformed_notes_rejected_before_ui(github):
+@pytest.mark.parametrize('bad_notes', [{'bad': 'data'}, [], 0, False])
+def test_malformed_notes_rejected_before_ui(github, bad_notes):
     metadata, _, _ = github
-    metadata['body'] = {'bad': 'data'}
+    metadata['body'] = bad_notes
     with pytest.raises(ValueError, match='notes'):
         client.check_for_update('1.0.0')
+
+
+@pytest.mark.parametrize('field,value', [
+    ('draft', None), ('prerelease', 0), ('draft', 'false'), ('tag_name', 123),
+    ('assets', None), ('assets', [None]), ('assets', [{}]),
+])
+def test_unknown_release_schema_is_not_treated_as_stable(github, field, value):
+    metadata, _, _ = github
+    metadata[field] = value
+    with pytest.raises(ValueError):
+        client.check_for_update('1.0.0')
+
+
+def test_null_release_notes_remain_optional(github):
+    metadata, _, _ = github
+    metadata['body'] = None
+    assert client.check_for_update('1.0.0').notes == ''
 
 
 @pytest.mark.parametrize('bad_url', [

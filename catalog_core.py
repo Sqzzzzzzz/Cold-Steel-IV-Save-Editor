@@ -10,17 +10,21 @@ import json
 import os
 from pathlib import Path
 import re
-import sys
 import struct
+import sys
 
 from categories import classify_record, CATEGORY_TO_GROUP, CATEGORY_NAMES
 
 MAX_ID = 65535
 EMPTY_ID = 9999
+MAX_CATALOG_BYTES = 16 * 1024 * 1024
+
+
+_SOURCE_ROOT = Path(__file__).resolve().parent
 
 
 def resource_path(filename: str) -> Path:
-    root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
+    root = Path(getattr(sys, '_MEIPASS', _SOURCE_ROOT))
     return root / filename
 
 
@@ -124,14 +128,16 @@ def parse_item_tbl(source: str | Path | bytes) -> dict[int, dict]:
         if item_id in result:
             prior=result[item_id]
             # Juna and Crow have two weapon stances sharing one inventory ID.
-            # Their localized stance names may differ; keep the first stance.
+            # RU 1222 has different names and RU 1231 different descriptions.
+            # Both variants represent the same stack. Keep the first stance.
             if (prior['category']=='weapon' and classify_record(typ,type_code)=='weapon'
                     and prior['character'] in (10,23)
                     and prior['character']==int.from_bytes(payload[2:4],'little')
-                    and prior['description']==desc):
+                    and (prior['description']==desc or prior['name']==name)):
                 continue
             if prior['name'] != name:
                 raise ValueError(f'Конфликтующие названия для ID {item_id}')
+            raise ValueError(f'Повторяющийся ID {item_id} в TBL')
         result[item_id] = {'id': item_id, 'name': name, 'description': desc,
                            'kind': 'quartz' if typ == 'item_q' else 'item',
                            'category': classify_record(typ, type_code),
@@ -154,12 +160,25 @@ def parse_item_tbl(source: str | Path | bytes) -> dict[int, dict]:
     return result
 
 
+def _catalog_text(path: Path) -> str:
+    if path.stat().st_size > MAX_CATALOG_BYTES:
+        raise ValueError('Каталог слишком большой')
+    with path.open('rb') as stream:
+        data = stream.read(MAX_CATALOG_BYTES + 1)
+    if len(data) > MAX_CATALOG_BYTES:
+        raise ValueError('Каталог слишком большой')
+    return data.decode('utf-8-sig')
+
+
 def parse_csv(source: str | Path) -> dict[int, dict]:
     try:
-        content = Path(source).read_text(encoding='utf-8-sig')
+        content = _catalog_text(Path(source))
     except UnicodeDecodeError as exc:
         raise ValueError('CSV должен быть в кодировке UTF-8') from exc
-    delimiter = ';' if content.count(';') > content.count(',') * 2 else ','
+    # Descriptions often contain several commas. Detect the separator after
+    # the numeric ID instead of counting punctuation across the whole file.
+    match = re.search(r'^[ \t]*"?[0-9]+"?[ \t]*([;,])', content, flags=re.MULTILINE)
+    delimiter = match.group(1) if match else ','
     output = {}
     for row in csv.reader(io.StringIO(content), delimiter=delimiter):
         if len(row) < 2:
@@ -199,10 +218,18 @@ def load_external_catalog(path: str | Path) -> dict[int, dict]:
 
 
 def load_catalog_json(path: str | Path) -> dict[int, dict]:
-    path=Path(path)
-    if path.stat().st_size > 16*1024*1024:
-        raise ValueError('Каталог слишком большой')
-    raw = json.loads(path.read_text(encoding='utf-8-sig'))
+    try:
+        content = _catalog_text(Path(path))
+        raw = json.loads(content)
+        # JSON may contain escaped UTF-16. The decoder combines valid pairs,
+        # but leaves unpaired surrogates even in arbitrary extension fields.
+        # Only check this uncommon case before merging a cache into UTF-8.
+        if re.search(r'\\u[dD][89a-fA-F]', content):
+            json.dumps(raw, ensure_ascii=False).encode('utf-8')
+    except UnicodeEncodeError as exc:
+        raise ValueError('Неверная запись JSON-каталога') from exc
+    except RecursionError as exc:
+        raise ValueError('Неверный формат JSON-каталога') from exc
     rows = raw.get('items') if isinstance(raw, dict) else raw
     result = {}
     if not isinstance(rows, list):
@@ -247,11 +274,13 @@ def save_catalog_json(path: str | Path, catalog: dict[int, dict]) -> None:
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     serialized = json.dumps({'items': [catalog[k] for k in sorted(catalog)]},
-                            ensure_ascii=False, indent=1)
+                            ensure_ascii=False, indent=1).encode('utf-8')
+    if len(serialized) > MAX_CATALOG_BYTES:
+        raise ValueError('Каталог слишком большой')
     import tempfile
     fd, tmp = tempfile.mkstemp(prefix='catalog_', suffix='.tmp', dir=target.parent)
     try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+        with os.fdopen(fd, 'wb') as stream:
             stream.write(serialized)
         os.replace(tmp, target)
     finally:

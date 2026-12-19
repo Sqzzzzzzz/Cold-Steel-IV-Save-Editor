@@ -1,13 +1,10 @@
 from contextlib import contextmanager
-from pathlib import Path
-import hashlib
 import json
 import os
 import pytest
-from beta_config import seed_beta_profile
 from catalog_core import user_catalog_path,save_catalog_json
-from cs4_save import CS4Save,SaveFormatError
-from game_scan import config_dir,find_game_install,scan_game_tables,APP_ID
+from cs4_save import CS4Save
+from game_scan import config_dir,find_game_install,APP_ID
 from game_icons import icon_cache_dir
 from preview_demo import synthetic_demo_save
 from qt_backend import EditorCore
@@ -101,11 +98,11 @@ def test_concurrent_publication_keeps_both_versions(core, monkeypatch):
     core.change({20: 8})
     publish = core._publish_new
 
-    def publish_after_rival(staged, destination):
+    def publish_after_rival(staged, destination, verified=None):
         if staged.suffix == '.tmp':
             with destination.open('xb') as rival:
                 rival.write(other.bytes())
-        publish(staged, destination)
+        publish(staged, destination, verified)
 
     monkeypatch.setattr(core, '_publish_new', publish_after_rival)
     with pytest.raises(RuntimeError, match='Captured save preserved at') as error:
@@ -123,10 +120,10 @@ def test_publish_error_restores_original(core, monkeypatch):
     core.change({20: 8})
     publish = core._publish_new
 
-    def fail_publication(staged, destination):
+    def fail_publication(staged, destination, verified=None):
         if staged.suffix == '.tmp':
             raise OSError('simulated publish error')
-        publish(staged, destination)
+        publish(staged, destination, verified)
 
     monkeypatch.setattr(core, '_publish_new', fail_publication)
     with pytest.raises(OSError, match='simulated publish error'):
@@ -135,6 +132,35 @@ def test_publish_error_restores_original(core, monkeypatch):
     assert core.save.changed and core.undo_stack
     assert not list(core.source.parent.glob('*.bak'))
     assert not list(core.source.parent.glob('.cs4-save-*.tmp'))
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Requires Windows file sharing')
+@pytest.mark.parametrize('overwrite', [True, False])
+def test_staged_save_stays_locked_until_rename(core, monkeypatch, overwrite):
+    original = core.source.read_bytes()
+    core.change({20: 8})
+    expected = core.save.bytes()
+    publish = core._publish_new
+    attempts = []
+
+    def interfere(staged, destination, verified):
+        with pytest.raises(PermissionError):
+            staged.write_bytes(b'faulted')
+        with pytest.raises(PermissionError):
+            staged.rename(staged.with_suffix('.moved'))
+        attempts.append(destination)
+        publish(staged, destination, verified)
+
+    monkeypatch.setattr(core, '_publish_new', interfere)
+    if overwrite:
+        backup = core.overwrite_with_backup()
+        assert backup.read_bytes() == original
+        destination = core.source
+    else:
+        destination = core.save_copy(core.source.with_name('new.dat'))
+        assert core.source.read_bytes() == original
+    assert attempts == [destination]
+    assert destination.read_bytes() == expected
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Requires Windows file sharing')
@@ -178,6 +204,93 @@ def test_compare_export_and_write_protection(core):
     assert core.source.read_bytes()==raw
 
 
+def test_csv_treats_imported_formulas_as_text_and_keeps_catalog(core, tmp_path):
+    import csv
+    names = {20: '=1+2', 21: ' +4', 60: 'U-Material', 3200: '-7', 3201: '@test', 3202: '\tvalue'}
+    path = tmp_path / 'translation.json'
+    save_catalog_json(path, {i:{'id':i,'name':name} for i,name in names.items()})
+    core.import_english_catalog(path)
+    core.set_language('en')
+    destination = core.export_csv(tmp_path/'inventory')
+    with destination.open(encoding='utf-8-sig', newline='') as stream:
+        rows = {int(row['ID']):row['Name'] for row in csv.DictReader(stream)}
+    for iid,name in names.items():
+        assert core.item_name(iid) == name
+        assert rows[iid] == (name if iid == 60 else "'" + name)
+
+
+def test_csv_implicit_extension_never_overwrites_another_file(core, tmp_path):
+    destination = tmp_path / 'inventory.csv'
+    destination.write_bytes(b'previous report')
+    with pytest.raises(FileExistsError):
+        core.export_csv(tmp_path / 'inventory')
+    assert destination.read_bytes() == b'previous report'
+    assert core.export_csv(destination) == destination
+    assert destination.read_bytes().startswith(b'\xef\xbb\xbf')
+
+
+@pytest.mark.parametrize('overwrite', [True, False])
+def test_corrupt_staged_write_is_rejected_before_publication(core, monkeypatch, overwrite):
+    original = core.source.read_bytes()
+    core.change({20: 8})
+    stage = core._staged_write
+    destination = core.source.with_name('copy.dat')
+
+    @contextmanager
+    def truncate(path, payload):
+        with stage(path, payload) as staged:
+            staged.write_bytes(payload[:127])
+            yield staged
+
+    monkeypatch.setattr(core, '_staged_write', truncate)
+    with pytest.raises(OSError, match='verification failed'):
+        core.overwrite_with_backup() if overwrite else core.save_copy(destination)
+    assert list(core.source.parent.iterdir()) == [core.source]
+    assert core.source.read_bytes() == original
+    assert core.save.changed and core.undo_stack
+
+
+def test_partial_english_import_survives_restart_without_russian_descriptions(core, tmp_path):
+    core.base = {i:{'id':i,'name':'Предмет','description':'Описание','category':'material'}
+                 for i in (20,60)}
+    core.english = {20:{'id':20,'name':'Old name','description':'Restores HP'}}
+    core.rebuild_catalog()
+    catalog = tmp_path / 'translation.json'
+    save_catalog_json(catalog, {20:{'id':20,'name':'New name'},60:{'id':60,'name':'U-Material'}})
+    assert core.import_english_catalog(catalog) == 2
+    restarted = EditorCore()
+    assert restarted.english[20]['name'] == 'New name'
+    assert restarted.english[20]['description'] == 'Restores HP'
+    assert restarted.english[60].get('description','') == ''
+    assert restarted.english[60]['category'] == 'material'
+
+
+def test_rescan_removes_obsolete_stats_and_arts(core, tmp_path):
+    from game_scan import ScanResult
+    item = {'id':60, 'name':'U-Material', 'category':'material', 'description':'', '_locale':'en'}
+    core.base = {60:{**item,'stats':{'STR':25},'arts':[3],'generated_description':'Old stats'}}
+    core.rebuild_catalog()
+    core.apply_scan_result(ScanResult(tmp_path, {60:item}, [tmp_path/'t_item_en.tbl']))
+    for catalog in (core.base, EditorCore().base):
+        assert catalog[60] == item
+
+
+def test_readable_scan_survives_unwritable_english_cache(core, tmp_path):
+    from game_scan import ScanResult
+    (config_dir()/'catalog_english.json').mkdir()
+    core.base = {60:{'id':60,'name':'Материал','description':'Описание','_locale':'ru'}}
+    core.rebuild_catalog()
+    item = {'id':60,'name':'U-Material','category':'material','description':'','_locale':'en'}
+    result = ScanResult(tmp_path, {60:item}, [tmp_path/'t_item_en.tbl'])
+    assert core.apply_scan_result(result) is result
+    assert 'catalog_english.json' in core.persistence_warning
+    assert core.english[60]['name'] == 'U-Material'
+    restarted = EditorCore()
+    assert restarted.base == core.base and restarted.base[60]['name'] == 'Материал'
+    assert restarted.base[60]['category'] == 'material'
+    assert restarted.settings['game_root'] == str(tmp_path)
+
+
 def test_auto_latest_skips_wrong_game_and_bad_crc(tmp_path,monkeypatch):
     home=tmp_path/'user';folder=home/'Saved Games/FALCOM/ed8_psv4';folder.mkdir(parents=True)
     old=home/'Saved Games/FALCOM/ed8_psv3';old.mkdir()
@@ -212,7 +325,7 @@ def test_latest_opens_ng_plus_autosave(core, tmp_path, monkeypatch, ng_plus_save
     assert valid.read_bytes() == ng_plus_save_bytes
 
 
-def test_actual_cs4_install_and_localized_table_scan(tmp_path,core):
+def test_actual_cs4_install_and_localized_table_scan(tmp_path,core,monkeypatch):
     steam=tmp_path/'steam';common=steam/'steamapps/common';game=common/'The Legend of Heroes Trails of Cold Steel IV'
     base=game/'data/text/dat_en';base.mkdir(parents=True)
     (base/'t_item.tbl').write_bytes(native_table(('item',native_item(name='CS4 Sword',description='Increases the strength of the equipped character'))))
@@ -220,6 +333,8 @@ def test_actual_cs4_install_and_localized_table_scan(tmp_path,core):
     (dlc/'t_item.tbl').write_bytes(native_table(('item',native_item(i=65000,category=0xc1,name='CS4 Outfit',description='Outfit for the equipped character'))))
     (steam/'steamapps'/f'appmanifest_{APP_ID}.acf').write_text('"installdir" "The Legend of Heroes Trails of Cold Steel IV"')
     assert APP_ID=='1198090' and find_game_install(steam_roots=[steam])==game.resolve()
+    monkeypatch.setenv('USERPROFILE', str(tmp_path/'redirected'))
+    assert find_game_install('~missing-user/missing', steam_roots=[steam]) == game.resolve()
     result=core.scan_game(game)
     assert result.base_count==1 and result.added_by_dlc==1
     assert core.catalog[42]['name']=='CS4 Sword' and core.english[65000]['name']=='CS4 Outfit'

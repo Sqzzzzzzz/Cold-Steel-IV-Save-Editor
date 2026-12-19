@@ -17,8 +17,7 @@ ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
 from catalog_core import parse_item_tbl,load_catalog_json
 from catalog_visibility import is_visible_item,NON_INVENTORY_ITEM_IDS
 from catalog_locale import catalog_locale
-from cs4_save import CS4Save,TABLE_OFFSET,TABLE_END
-from game_icons import quartz_rarity,icon_key
+from cs4_save import CS4Save, RECORD_COUNT, TABLE_OFFSET, TABLE_END
 from original_item_icons import original_icon_for_item
 from qt_backend import EditorCore
 
@@ -27,6 +26,8 @@ def sha(data):return hashlib.sha256(data).hexdigest()
 
 
 def main():
+    if not __debug__:
+        raise RuntimeError('Run the audit without -O to keep its verification assertions enabled')
     parser=argparse.ArgumentParser()
     parser.add_argument('--table',type=Path,required=True)
     parser.add_argument('--comparison-table',type=Path)
@@ -78,8 +79,12 @@ def main():
     for path in args.save:
         original=path.read_bytes();save=CS4Save(original)
         expected={e.item_id:e.quantity for e in save.items()};rng=random.Random(793)
+        candidates=sorted(catalog.keys()-NON_INVENTORY_ITEM_IDS)
         for _ in range(100):
-            changes={iid:rng.randrange(100) for iid in rng.sample(sorted(catalog.keys()-NON_INVENTORY_ITEM_IDS),min(12,len(catalog.keys()-NON_INVENTORY_ITEM_IDS)))}
+            # Near capacity, exercise existing stacks without filling slots
+            # reserved by the save validator, even for modded inventory IDs.
+            pool = candidates if RECORD_COUNT - 16 - len(expected) >= 12 else sorted(expected.keys()-NON_INVENTORY_ITEM_IDS)
+            changes={iid:rng.randrange(100) for iid in rng.sample(pool,min(12,len(pool)))}
             for iid,qty in changes.items():
                 if qty:expected[iid]=qty
                 else:expected.pop(iid,None)
@@ -91,10 +96,13 @@ def main():
         with tempfile.TemporaryDirectory() as temp,patch.dict(os.environ,{'APPDATA':temp}):
             source=Path(temp)/'save001.dat';source.write_bytes(original)
             core=EditorCore();core.open_file(source)
-            first=core.save.items()[0];core.change({first.item_id:99 if first.quantity!=99 else 98})
+            # A Clear Data save can have an empty active inventory.
+            first = next(iter(core.save.items()), None)
+            edit = {first.item_id: 99 if first.quantity != 99 else 98} if first else {candidates[0]: 1}
+            core.change(edit)
             edited=core.save.bytes()
             assert core.undo() and core.save.bytes()==original
-            core.change({first.item_id:99 if first.quantity!=99 else 98})
+            core.change(edit)
             assert core.save.bytes()==edited
             copy=Path(temp)/'copy.dat';core.save_copy(copy)
             assert source.read_bytes()==original and copy.read_bytes()==edited

@@ -110,7 +110,9 @@ def test_cleanup_ignores_invalid_tokens_and_unrelated_backups(editor, monkeypatc
 
 
 @WINDOWS_ONLY
-@pytest.mark.parametrize('bad_status', [{'status': 'failed'}, {'version': '1.0.0'}, {'frozen': False}])
+@pytest.mark.parametrize('bad_status', [
+    {'status': 'failed'}, {'version': '1.0.0'}, {'frozen': False}, {'frozen': 'false'}, {'frozen': 1},
+])
 def test_unverified_build_discarded_before_restart(editor, bad_status):
     def failed_report(args, **kwargs):
         result = {'status': 'passed', 'version': RELEASE.version, 'frozen': True, **bad_status}
@@ -121,6 +123,23 @@ def test_unverified_build_discarded_before_restart(editor, bad_status):
         prepare()
     installer.subprocess.Popen.assert_not_called()
     assert_original_only(editor)
+
+
+@WINDOWS_ONLY
+def test_exclusive_download_collision_does_not_remove_another_file(editor, monkeypatch):
+    def collision(release, path, progress, cancelled):
+        path.write_bytes(b'other writer')
+        with path.open('xb'):
+            pytest.fail('exclusive open unexpectedly succeeded')
+
+    monkeypatch.setattr(installer, 'download_update', collision)
+    with pytest.raises(FileExistsError):
+        prepare()
+    candidate, = editor.parent.glob('.cs4-update-*/*.exe')
+    assert candidate.read_bytes() == b'other writer'
+    assert editor.read_bytes() == b'current editor'
+    installer.subprocess.run.assert_not_called()
+    installer.subprocess.Popen.assert_not_called()
 
 
 @WINDOWS_ONLY

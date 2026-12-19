@@ -5,6 +5,7 @@ the backdrop is scaled once per resize and reused by the glass panels.
 """
 from __future__ import annotations
 
+from functools import lru_cache
 import math
 from PySide6.QtCore import Qt, QPoint, QPointF, QRect, QRectF, QSize
 from PySide6.QtGui import (
@@ -137,6 +138,12 @@ def hud_icon(kind, size=28):
     p.end();return QIcon(px)
 
 
+def _paint_focus(painter, rect):
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.setPen(QPen(QColor(255,237,240,175),1,Qt.PenStyle.DotLine))
+    painter.drawPath(bevel(rect,3))
+
+
 class HudButton(QPushButton):
     def __init__(self,text='',parent=None):
         super().__init__(text,parent)
@@ -192,6 +199,7 @@ class HudButton(QPushButton):
             if not self.icon().isNull():self.icon().paint(p,QRect((self.width()-23)//2,(self.height()-23)//2,23,23))
             elif self.text():
                 f=self.font();f.setPixelSize(19);p.setFont(f);p.setPen(QColor('#E9D7D9'));p.drawText(self.rect(),Qt.AlignmentFlag.AlignCenter,self.text())
+            if self.hasFocus():_paint_focus(p,QRectF(self.rect()).adjusted(1,1,-1,-1))
             p.end();return
         f=self.font();f.setPixelSize(17 if nav else 14 if role.startswith('toolbar') else 14);f.setStretch(93)
         f.setWeight(QFont.Weight.Medium if nav else QFont.Weight.Normal)
@@ -213,8 +221,7 @@ class HudButton(QPushButton):
         if role=='danger':p.setPen(QColor('#F7AEB8'))
         if '\n' not in text:text=p.fontMetrics().elidedText(text,Qt.TextElideMode.ElideRight,area.width())
         p.drawText(area,Qt.AlignmentFlag.AlignVCenter|Qt.AlignmentFlag.AlignLeft,text)
-        if self.hasFocus():
-            p.setPen(QPen(QColor(255,237,240,175),1,Qt.PenStyle.DotLine));p.drawPath(bevel(r.adjusted(5,5,-5,-5),3))
+        if self.hasFocus():_paint_focus(p,r.adjusted(5,5,-5,-5))
         p.end()
 
 
@@ -238,7 +245,9 @@ class AngularTab(QPushButton):
             p.setPen(QPen(QColor(240,105,117,80),5));p.drawLine(21,8,w-36,8)
             p.setPen(QPen(QColor('#E1646F'),1));p.drawLine(22,h-6,w-10,h-6)
         p.setFont(self.font());p.setPen(QColor('#F3FBFF'))
-        p.drawText(QRect(12,5,w-35,h-5),Qt.AlignmentFlag.AlignCenter,self.text());p.end()
+        p.drawText(QRect(12,5,w-35,h-5),Qt.AlignmentFlag.AlignCenter,self.text())
+        if self.hasFocus():_paint_focus(p,QRectF(16,13,w-46,h-22))
+        p.end()
 
 
 class Backdrop(QWidget):
@@ -288,11 +297,21 @@ class Backdrop(QWidget):
 
 def _hexes(p,rect,r=22,alpha=35):
     p.setBrush(Qt.BrushStyle.NoBrush);p.setPen(QPen(QColor(243,224,227,alpha),.8))
+    for polygon in _hex_grid(*rect.getRect(), r):
+        p.drawPolygon(polygon)
+
+
+@lru_cache(maxsize=8)
+def _hex_grid(left,top,width,height,r):
+    """Cache only logical coordinates, independent of painter, color and DPI."""
+    rect=QRectF(left,top,width,height)
     dy=math.sqrt(3)*r
+    polygons=[]
     for col,x in enumerate(range(int(rect.left())-r,int(rect.right()+r),int(1.5*r))):
         for y in range(int(rect.top())-int(dy),int(rect.bottom()+dy),int(dy)):
             cy=y+(dy/2 if col%2 else 0)
-            p.drawPolygon(QPolygonF([QPointF(x+r*math.cos(a*math.pi/3),cy+r*math.sin(a*math.pi/3)) for a in range(6)]))
+            polygons.append(QPolygonF([QPointF(x+r*math.cos(a*math.pi/3),cy+r*math.sin(a*math.pi/3)) for a in range(6)]))
+    return tuple(polygons)
 
 
 class GlassPanel(QFrame):
@@ -306,7 +325,8 @@ class GlassPanel(QFrame):
         r=QRectF(self.rect()).adjusted(3,3,-4,-4)
         if r.width()<30 or r.height()<30:p.end();return
         path=bevel(r,24 if self.kind=='dark' else 16)
-        scene=self.window().centralWidget()
+        window=self.window()
+        scene=getattr(window,'canvas',None) or window.centralWidget()
         if isinstance(scene,Backdrop) and not scene._scaled_wall.isNull():
             p.save();p.setClipPath(path)
             p.drawPixmap(self.rect(),scene._scaled_wall,scene.scene_rect(self.mapTo(scene,QPoint(0,0)),self.size()))
@@ -372,22 +392,29 @@ class HudTableDelegate(QStyledItemDelegate):
 
 
 class ElideLabel(QLabel):
-    def __init__(self,text='',parent=None):
-        super().__init__(parent);self._full_text='';self.setText(text)
+    def __init__(self,text='',parent=None,*,mode=Qt.TextElideMode.ElideRight):
+        super().__init__(parent)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self._mode=mode
+        self.setText(text)
 
     def setText(self,text):
-        self._full_text=text;self.setToolTip(text)
-        super().setText(self.fontMetrics().elidedText(text,Qt.TextElideMode.ElideRight,max(1,self.width())))
+        self._full_text=text;self.setToolTip(text);self.setAccessibleName(text)
+        self._fit()
+
+    def _fit(self):
+        super().setText(self.fontMetrics().elidedText(self._full_text,self._mode,max(1,self.contentsRect().width())))
 
     def resizeEvent(self,event):
         super().resizeEvent(event)
-        super().setText(self.fontMetrics().elidedText(self._full_text,Qt.TextElideMode.ElideRight,max(1,self.width())))
+        self._fit()
 
 
 class ItemTitle(QLabel):
     """Wrap long item names without forcing a fixed-width card wider."""
     def __init__(self,parent=None):
         super().__init__(parent);self._full_text='';self._fitting=False
+        self.setTextFormat(Qt.TextFormat.PlainText)
         self.setWordWrap(True);self.setAlignment(Qt.AlignmentFlag.AlignLeft|Qt.AlignmentFlag.AlignVCenter)
 
     def setText(self,text):
@@ -412,7 +439,8 @@ class ItemTitle(QLabel):
             if self.styleSheet()!=style:self.setStyleSheet(style)
             font.setPixelSize(chosen);fm=QFontMetrics(font)
             shown=self._full_text
-            if fm.boundingRect(QRect(0,0,width,1000),Qt.TextFlag.TextWordWrap,shown).height()>height:
+            bounds=fm.boundingRect(QRect(0,0,width,1000),Qt.TextFlag.TextWordWrap,shown)
+            if bounds.height()>height or bounds.width()>width:
                 # Keep the complete string in the tooltip and accessible name.
                 lines=[];line=''
                 for word in shown.split():
@@ -422,8 +450,8 @@ class ItemTitle(QLabel):
                 if line:lines.append(line)
                 count=max(1,height//max(1,fm.lineSpacing()))
                 if len(lines)>count:
-                    lines=lines[:count-1]+[fm.elidedText(' '.join(lines[count-1:]),Qt.TextElideMode.ElideRight,width)]
-                shown='\n'.join(lines)
+                    lines=lines[:count-1]+[' '.join(lines[count-1:])]
+                shown='\n'.join(fm.elidedText(line,Qt.TextElideMode.ElideRight,width) for line in lines)
             self.setAccessibleName(self._full_text);super().setText(shown)
         finally:self._fitting=False
 

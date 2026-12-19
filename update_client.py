@@ -97,31 +97,39 @@ def _asset_url(version, name):
 
 def check_for_update(current_version: str) -> Release | None:
     metadata = json.loads(_read_small(LATEST_API, 512 * 1024))
+    if not isinstance(metadata, dict) or any(type(metadata.get(key)) is not bool for key in ('draft', 'prerelease')):
+        raise ValueError('Invalid release status')
     if metadata['draft'] or metadata['prerelease']:
         return None
-    tag = metadata['tag_name']
-    if not tag.startswith('v'):
+    tag = metadata.get('tag_name')
+    if not isinstance(tag, str) or not tag.startswith('v'):
         raise ValueError('Invalid release tag')
     version = tag[1:]
     if _version(version) <= _version(current_version):
         return None
 
+    assets = metadata.get('assets')
+    if not isinstance(assets, list) or not all(isinstance(item, dict) for item in assets):
+        raise ValueError('Invalid release assets')
+
     def asset(name, limit):
-        selected = [item for item in metadata['assets'] if item['name'] == name]
-        if len(selected) != 1 or selected[0]['browser_download_url'] != _asset_url(version, name):
+        selected = [item for item in assets if item.get('name') == name]
+        if len(selected) != 1 or selected[0].get('browser_download_url') != _asset_url(version, name):
             raise ValueError('Missing or unexpected release asset')
-        size = selected[0]['size']
+        size = selected[0].get('size')
         if type(size) is not int or not 0 < size <= limit:
             raise ValueError('Invalid release asset size')
         digest = selected[0].get('digest')
-        if digest is not None and not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
+        if digest is not None and (not isinstance(digest, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest)):
             raise ValueError('Invalid release asset digest')
         return size, digest
 
     name = _archive_name(version)
     size, archive_digest = asset(name, MAX_SIZE)
     checksum_size, checksum_digest = asset(CHECKSUM_NAME, 4096)
-    notes = metadata.get('body') or ''
+    notes = metadata.get('body')
+    if notes is None:
+        notes = ''
     if not isinstance(notes, str):
         raise ValueError('Invalid release notes')
     return Release(version, notes, size, name, archive_digest, checksum_digest, checksum_size)

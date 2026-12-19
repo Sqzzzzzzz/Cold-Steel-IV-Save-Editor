@@ -88,11 +88,12 @@ class _LockedSave:
             raise ctypes.WinError(ctypes.get_last_error())
         return buffer[:count.value]
 
-    def rename(self, destination):
+    def rename(self, destination, *, replace=False):
         name = _extended_path(destination).encode('utf-16-le', errors='surrogatepass')
         buffer = ctypes.create_string_buffer(ctypes.sizeof(_RenameInfo) + len(name))
-        # A zero-initialized header sets ReplaceIfExists to FALSE and uses an absolute path.
+        # Only an explicitly named CSV report can replace an existing file.
         info = _RenameInfo.from_buffer(buffer)
+        info.replace_if_exists = int(replace)
         info.file_name_length = len(name)
         ctypes.memmove(ctypes.addressof(buffer) + _RenameInfo.file_name.offset, name, len(name))
         if not _set_info(self._open_handle(), _FILE_RENAME_INFO, buffer, len(buffer)):

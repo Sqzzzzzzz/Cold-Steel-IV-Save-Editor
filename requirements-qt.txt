@@ -1,4 +1,6 @@
 # 6.12.0/Shiboken corrupts None references during redraws on CPython 3.10.
 # Keep the verified 6.11 line until a newer binding passes the native stress test.
 PySide6-Essentials>=6.7,<6.12
-Pillow>=10.0,<13.0
+Pillow>=13.0,<14.0; python_version >= "3.11"
+# Legacy source compatibility only. Pillow 13 no longer builds for 3.10.
+Pillow==12.3.0; python_version == "3.10"

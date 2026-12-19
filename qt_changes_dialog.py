@@ -3,9 +3,9 @@ from PySide6.QtCore import Qt, QSize
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QTableWidget,
-    QTableWidgetItem, QHeaderView, QAbstractItemView,
+    QTableWidgetItem, QHeaderView, QAbstractItemView, QSizePolicy,
 )
-from qt_hud_widgets import HudButton, hud_icon
+from qt_hud_widgets import HudButton, hud_icon, ElideLabel
 
 
 class ChangesDialog(QDialog):
@@ -26,7 +26,8 @@ class ChangesDialog(QDialog):
         layout.addWidget(self.summary)
         if save_mode:
             action=t('Отдельная копия исходного файла','Separate copy of the source file') if save_mode=='copy' else t('Перезапись с резервной копией','Overwrite with a backup')
-            self.destination=QLabel(action+' · '+window.core.source.name)
+            self.destination=ElideLabel(action+' · '+window.core.source.name,mode=Qt.TextElideMode.ElideMiddle)
+            self.destination.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
             self.destination.setObjectName('reviewDestination');layout.addWidget(self.destination)
         self.table=QTableWidget(len(data.changes),5);self.table.setObjectName('reviewTable')
         self.table.setHorizontalHeaderLabels([t('Предмет','Item'),'ID',t('В файле','Original'),t('После записи','To save'),t('Действие','Action')])
@@ -52,9 +53,18 @@ class ChangesDialog(QDialog):
         if data.reordered:note=t('Также изменён порядок предметов в слотах.','The item order in the save slots also changed.')
         elif not data.changes:note=t('Несохранённых изменений нет.','No unsaved changes.')
         else:note=t('Показаны все правки, включая предметы за пределами текущего фильтра.','All changes are shown, including items outside the current filter.')
+        self.note=QLabel(self);self.note.setWordWrap(True);self.note.setObjectName('reviewNote')
+        self.note.setTextFormat(Qt.TextFormat.PlainText)
         if window.has_pending_quantity():
-            note+='\n'+t(f'Ввод количества для «{window.core.item_name(window.active_item_id)}» ещё не применён и не будет записан.',f'The typed quantity for “{window.core.item_name(window.active_item_id)}” has not been applied and will not be saved.')
-        self.note=QLabel(note);self.note.setWordWrap(True);self.note.setObjectName('reviewNote');layout.addWidget(self.note)
+            name=window.core.item_name(window.active_item_id)
+            warning=t('Ввод количества для «{}» ещё не применён и не будет записан.',
+                      'The typed quantity for “{}” has not been applied and will not be saved.')
+            self.note.ensurePolished()
+            short=self.note.fontMetrics().elidedText(name,Qt.TextElideMode.ElideMiddle,self.minimumWidth()//2)
+            self.note.setToolTip(warning.format(name))
+            self.note.setAccessibleName(note+'\n'+warning.format(name))
+            note+='\n'+warning.format(short)
+        self.note.setText(note);layout.addWidget(self.note)
         buttons=QHBoxLayout();buttons.addStretch(1)
         self.back=HudButton(t('Вернуться','Back'));self.back.setFixedSize(150,46)
         self.back.clicked.connect(self.reject);buttons.addWidget(self.back)

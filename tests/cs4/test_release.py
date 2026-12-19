@@ -6,6 +6,21 @@ import pytest
 from tools import build_release,package_release
 
 
+def test_optimized_python_cannot_skip_release_assertions(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    report=tmp_path/'report.json'
+    status=subprocess.run([sys.executable,'-O','-c',
+        'import sys,release_self_test as t; sys.exit(t.run(None,sys.argv[1]))',str(report)],
+        cwd=build_release.ROOT,timeout=30)
+    assert status.returncode==2
+    result=json.loads(report.read_text(encoding='utf-8'))
+    assert result['status']=='failed' and 'requires assertions' in result['error']
+    monkeypatch.setenv('PYTHONOPTIMIZE','1')
+    with pytest.raises(RuntimeError,match='require assertions'):
+        build_release.build()
+
+
 def test_version_matches_source_and_tag(monkeypatch):
     monkeypatch.delenv('GITHUB_REF_TYPE',raising=False)
     assert build_release.check_version()==build_release.VERSION

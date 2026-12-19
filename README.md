@@ -2,7 +2,7 @@
 
 # Cold Steel IV · Inventory Editor
 
-[![Release](https://img.shields.io/badge/release-v1.1.0-b8212f)](https://github.com/Sqzzzzzzz/Cold-Steel-IV-Save-Editor/releases/latest)
+[![Release](https://img.shields.io/badge/release-v1.1.1-b8212f)](https://github.com/Sqzzzzzzz/Cold-Steel-IV-Save-Editor/releases/latest)
 ![Windows x64](https://img.shields.io/badge/Windows-x64-3278c8)
 ![RU / EN](https://img.shields.io/badge/interface-RU%20%2F%20EN-8b5cf6)
 
@@ -29,7 +29,7 @@
 
 > Закройте игру и сделайте резервную копию сохранений. EXE не подписан сертификатом.
 
-[Краткая инструкция](QUICK_START_RU.md)
+[Краткая инструкция](QUICK_START_RU.md) · [Что нового в 1.1.1](docs/releases/v1.1.1.md#русский)
 
 <img src="docs/screenshots/inventory-ru.png" alt="Русский интерфейс редактора · демонстрационные данные" width="1100">
 
@@ -52,7 +52,7 @@ Select the game folder, open a save, apply your edits and choose **Save a copy�
 
 > Close the game and back up your saves first. The EXE is unsigned.
 
-[Quick start](QUICK_START.md)
+[Quick start](QUICK_START.md) · [What's new in 1.1.1](docs/releases/v1.1.1.md#english)
 
 <details>
 <summary>English screenshot · demo data</summary>

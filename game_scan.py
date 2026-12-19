@@ -29,22 +29,34 @@ def config_dir() -> Path:
     return (Path(appdata) if appdata else Path.home() / '.config') / 'CS4InventoryEditor_BETA'
 
 
+def _setting_path(value) -> str:
+    if not isinstance(value, str) or re.search(r'[\x00\ud800-\udfff]', value):
+        return ''
+    return value
+
+
 def load_settings(path: Path | None = None) -> dict:
     target = path or config_dir() / 'settings.json'
     try:
-        data = json.loads(target.read_text(encoding='utf-8'))
+        # Even every valid ID in both lists fits comfortably in 2 MiB.
+        limit = 2 * 1024 * 1024
+        with target.open('rb') as stream:
+            raw = stream.read(limit + 1)
+        if len(raw) > limit:
+            raise ValueError('Settings file too large')
+        data = json.loads(raw.decode('utf-8-sig'))
         if isinstance(data, dict):
             return {
                 'theme': 'game',
-                'game_root': data.get('game_root') if isinstance(data.get('game_root'), str) else '',
-                'save_directory': data.get('save_directory') if isinstance(data.get('save_directory'), str) else '',
+                'game_root': _setting_path(data.get('game_root')),
+                'save_directory': _setting_path(data.get('save_directory')),
                 'auto_latest': data.get('auto_latest') is not False,
                 'auto_update_check': data.get('auto_update_check') is not False,
                 'language': data.get('language') if data.get('language') in ('ru','en') else 'ru',
                 'favorites': _item_ids(data.get('favorites',[])),
                 'recents': _item_ids(data.get('recents',[]))[:24],
             }
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         pass
     return {'theme': 'game', 'game_root': '', 'save_directory': '', 'auto_latest': True, 'auto_update_check': True, 'language': 'ru',
             'favorites': [], 'recents': []}
@@ -52,11 +64,12 @@ def load_settings(path: Path | None = None) -> dict:
 
 def _item_ids(values):
     if not isinstance(values,list):return []
-    clean=[]
+    clean={}
     for value in values:
         if type(value) is str and re.fullmatch(r'[0-9]{1,5}',value):value=int(value)
-        if type(value) is int and 0<=value<=65535 and value!=9999 and value not in clean:clean.append(value)
-    return clean
+        if type(value) is int and 0<=value<=65535 and value!=9999:
+            clean[value] = None
+    return list(clean)
 
 
 def save_settings(settings: dict, path: Path | None = None) -> None:
@@ -147,9 +160,13 @@ def find_game_install(configured: str | Path | None = None,
                       steam_roots: Iterable[Path] | None = None) -> Path | None:
     """Check saved selection, Steam manifests/libraries and conventional folders."""
     if configured:
-        candidate = Path(configured).expanduser()
-        if is_game_root(candidate):
-            return candidate.resolve()
+        try:
+            candidate = Path(configured).expanduser()
+            if is_game_root(candidate):
+                return candidate.resolve()
+        except (RuntimeError, ValueError, OSError):
+            # A stale profile hint must not block automatic library detection.
+            pass
     tried: set[Path] = set()
     for steam in steam_roots if steam_roots is not None else possible_steam_roots():
         for lib in steam_library_paths(Path(steam)):

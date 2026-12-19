@@ -10,19 +10,18 @@ from collections import Counter
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import Qt, QTimer, QSize, QRectF, QRect, QPoint, QPointF, Signal, Slot, QObject, QThread, QSignalBlocker
-from PySide6.QtGui import QColor, QPainter, QPen, QFont, QFontMetrics, QPolygonF, QPixmap, QIcon, QPainterPath, QLinearGradient, QBrush, QRadialGradient
+from PySide6.QtCore import Qt, QTimer, QSize, QRectF, QRect, QPoint, Signal, Slot, QObject, QThread, QSignalBlocker
+from PySide6.QtGui import QColor, QPainter, QPen, QFont, QFontMetrics, QPixmap, QIcon, QPainterPath, QLinearGradient, QBrush
 from PySide6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton, QLineEdit,
+    QApplication, QMainWindow, QWidget, QFrame, QLabel, QLineEdit,
     QSpinBox, QComboBox, QCheckBox, QTreeWidget, QTreeWidgetItem, QTableWidget,
     QTableWidgetItem, QHeaderView, QAbstractItemView, QHBoxLayout, QVBoxLayout,
     QGridLayout, QStackedWidget, QMessageBox, QFileDialog, QScrollArea,
-    QPlainTextEdit, QSizePolicy, QStyle, QStatusBar, QSizeGrip
+    QPlainTextEdit, QSizePolicy, QSizeGrip
 )
 
-from catalog_core import resource_path, clear_codes, save_catalog_json
+from catalog_core import resource_path
 from categories import GROUPS, CATEGORY_NAMES, category_of, item_in_category
-from game_icons import icon_cache_dir, icon_file_for_item
 from game_scan import find_game_install, scan_game_tables
 from qt_backend import EditorCore
 from cs4_save import MAX_QUANTITY, max_quantity
@@ -168,7 +167,6 @@ class MainWindow(QMainWindow):
         self.make_ui()
         self.retranslate()
         self.populate_categories()
-        self.update_tables()
         self.show_section('catalog')
         self.resize_grip=QSizeGrip(self);self.resize_grip.setFixedSize(16,16)
         self.resize_grip.setToolTip('Потяни для изменения размера / Drag to resize')
@@ -197,6 +195,7 @@ class MainWindow(QMainWindow):
 
     def make_ui(self):
         canvas=Backdrop(self);canvas.setObjectName('canvas');self.setCentralWidget(canvas)
+        self.canvas = canvas
         entire=QVBoxLayout(canvas);entire.setContentsMargins(16,0,16,16);entire.setSpacing(0)
         self.header=HudTitleBar();self.header.setObjectName('titleBar');self.header.setFixedHeight(96)
         self.header.setAttribute(Qt.WidgetAttribute.WA_StyledBackground,True)
@@ -261,7 +260,9 @@ class MainWindow(QMainWindow):
             b.clicked.connect(lambda checked=False,k=key:self.navigate_section(k))
             self.navigation[key]=b;rl.addWidget(b)
         rl.addStretch(1)
-        self.rail_file=glass_label('saveXXX.dat','muted',10)
+        self.rail_file=ElideLabel('saveXXX.dat',mode=Qt.TextElideMode.ElideMiddle)
+        self.rail_file.setProperty('role','muted')
+        self.rail_file.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
         self.rail_folder=glass_label('','muted',10)
         self.rail_folder.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
         self.rail_date=glass_label('--.--.----','muted',10)
@@ -321,6 +322,26 @@ class MainWindow(QMainWindow):
         self.notice_timer=QTimer(self);self.notice_timer.setSingleShot(True)
         self.notice_timer.timeout.connect(self.notice.hide)
         self._notice_text=None
+
+    def fit_desktop(self, available):
+        """Allow access to the entire HUD on small or high-DPI desktops."""
+        minimum = QSize(1280, 720)
+        if not available.isValid() or available.isEmpty():
+            return
+        if (available.width() < minimum.width() or available.height() < minimum.height()) and self.centralWidget() is self.canvas:
+            scroll = QScrollArea()
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setWidgetResizable(True)
+            self.takeCentralWidget()
+            self.canvas.setMinimumSize(1250, 720)
+            scroll.setWidget(self.canvas)
+            self.setCentralWidget(scroll)
+            self.notice.setParent(scroll.viewport())
+            if self.notice_timer.isActive():
+                self.notice.show()
+                self.notice.raise_()
+        self.setMinimumSize(minimum.boundedTo(available))
+        self.resize(self.size().boundedTo(available))
 
     def toggle_maximized(self):
         self.showNormal() if self.isMaximized() else self.showMaximized()
@@ -444,7 +465,7 @@ class MainWindow(QMainWindow):
         self.inv_table=self._make_table('inventory');l.addWidget(self.inv_table,1)
         self.inv_bulk_bar=QWidget();bulk=QHBoxLayout(self.inv_bulk_bar);bulk.setContentsMargins(0,0,0,0)
         self.inv_selection_info=glass_label('','muted',10);bulk.addWidget(self.inv_selection_info,1)
-        self.del_bulk=add_button('Удалить выбранные',self.delete_bulk,'danger');self.del_bulk.setFixedHeight(39)
+        self.del_bulk=add_button('Удалить выбранные',self.delete_bulk,'danger');self.del_bulk.setFixedSize(210,39)
         self.del_bulk.setIcon(hud_icon('remove',20));bulk.addWidget(self.del_bulk);l.addWidget(self.inv_bulk_bar)
         self.inv_bulk_bar.hide();row.addLayout(l,1);return page
 
@@ -574,9 +595,8 @@ class MainWindow(QMainWindow):
         self.update_tables()
 
     def initial_load(self):
-        try:
-            if self.core.settings.get('auto_latest',True):self.load_latest(silent=True)
-        except Exception:pass
+        if self.core.save is None and self.core.settings.get('auto_latest',True):
+            self.load_latest(silent=True)
         if not self.core.catalog or (self.language=='en' and self.core.needs_english_catalog()):
             self.scan_game(None,silent=True)
         else:self.update_tables()
@@ -631,21 +651,28 @@ class MainWindow(QMainWindow):
         for k,b in self.navigation.items():b.setChecked(k==section)
         self.update_tables()
         if section in ('catalog','inventory'):
-            selected=self.selected_ids(self.cat_table if section=='catalog' else self.inv_table)
-            if selected and self.active_item_id not in selected:self.show_item(selected[-1])
+            table = self.cat_table if section=='catalog' else self.inv_table
+            selected=self.selected_ids(table)
+            if selected and self.active_item_id not in selected:
+                if self.has_pending_quantity():
+                    # Navigation alone must not replace a draft with the old
+                    # selection of the other tab or apply it to unrelated IDs.
+                    table.selectionModel().clear()
+                else:
+                    self.show_item(selected[-1])
 
     def switch_language(self):
         # UI translation must not discard a quantity typed but not yet applied.
         pending_quantity = self.qty.value()
         quantity_edited = self._quantity_user_edited
         self.language='en' if self.lang.currentIndex()==1 else 'ru'
-        self.core.set_language(self.language)
+        self._handle(lambda: self.core.set_language(self.language))
         self.retranslate();self.populate_categories();self.update_tables()
         self.show_item(self.active_item_id)
         if self.active_item_id is not None:
             self.qty.setValue(pending_quantity)
             self._quantity_user_edited=quantity_edited
-        if self.language=='en' and self.core.needs_english_catalog():
+        if self.language=='en' and not getattr(self.core,'demo_mode',False) and self.core.needs_english_catalog():
             self.scan_game(None,silent=True)
 
     def retranslate(self):
@@ -678,8 +705,7 @@ class MainWindow(QMainWindow):
         self.source.setCurrentIndex(max(0,selected_source));self.source.blockSignals(False)
         self.cat_table.setHorizontalHeaderLabels([t('Предмет','Item'),'ID',t('Категория','Category'),t('В инвентаре','Owned')])
         self.inv_table.setHorizontalHeaderLabels([t('Предмет','Item'),'ID',t('Категория','Category'),t('В инвентаре','Owned')])
-        self.add_one.setText(t('По 1 каждому','Set 1 each'))
-        self.add_bulk.setText(t('Добавить выбранные','Apply to selected'))
+        self.add_one.setToolTip(t('Установить по 1 каждому выбранному предмету','Set each selected quantity to 1'))
         self.del_bulk.setText(t('Удалить выбранные','Remove selected'))
         self.detail_title.setText(t('ВЫБРАННЫЙ ПРЕДМЕТ','SELECTED ITEM'))
         self.apply_btn.setText(t('Применить количество','Apply quantity'))
@@ -738,9 +764,17 @@ class MainWindow(QMainWindow):
         )
         for (btn,short,long),button_width in zip(pairs,widths):
             btn.setFixedWidth(button_width);btn.setText(self.msg(*(short if compact else long)))
-        for i,value in enumerate((62,109,82) if compact else (70,133,108),start=1):self.cat_table.setColumnWidth(i,value)
-        for i,value in enumerate((62,109,82) if compact else (70,133,108),start=1):self.inv_table.setColumnWidth(i,value)
-        for table in (self.cat_table,self.inv_table):table.verticalHeader().setDefaultSectionSize(30)
+        self.add_one.setText(self.msg('По 1','Set 1') if compact else self.msg('По 1 каждому','Set 1 each'))
+        self.add_bulk.setText(self.msg('Применить','Apply') if compact else self.msg('Применить ко всем','Apply to selected'))
+        self.add_one.setMinimumWidth(74 if compact else 135)
+        self.add_bulk.setMinimumWidth(124 if compact else 190)
+        for table in (self.cat_table,self.inv_table):
+            for i,value in enumerate((62,109,82) if compact else (70,133,108),start=1):
+                table.setColumnWidth(i,value)
+            label = table.horizontalHeaderItem(3)
+            label.setText(self.msg('Кол-во' if compact else 'В инвентаре','Owned'))
+            label.setToolTip(self.msg('Количество в инвентаре','Quantity in inventory'))
+            table.verticalHeader().setDefaultSectionSize(30)
         self.footer_row.layout().setContentsMargins(rail+8,2,4,0)
         self.btn_latest.setToolTip(self.msg('Открыть последнее сохранение (F5)','Open latest save (F5)'))
         self.btn_open.setToolTip(self.msg('Открыть файл сохранения (Ctrl+O)','Open save file (Ctrl+O)'))
@@ -750,7 +784,7 @@ class MainWindow(QMainWindow):
         self.big_icon.setFixedSize(74 if compact else 92,104 if compact else 112)
         self.detail.layout().setSpacing(3 if self.height()<800 else 7)
         self.detail.layout().setContentsMargins(18 if self.height()<800 else 22,10 if self.height()<800 else 15,18 if self.height()<800 else 22,16 if self.height()<800 else 25)
-        for field,text,padding in ((self.id_field,'65535',18),(self.qty,'99',36)):
+        for field,text,padding in ((self.id_field,'65535',18),(self.qty,'999',36)):
             field.ensurePolished()
             field.setMinimumWidth(field.fontMetrics().horizontalAdvance(text)+padding)
         self._update_field_captions()
@@ -800,7 +834,9 @@ class MainWindow(QMainWindow):
                 item.setData(0,Qt.ItemDataRole.UserRole,key)
                 item.setSizeHint(0,QSize(0,32 if parent else 39))
                 if parent:parent.addChild(item)
-                else:tree.addTopLevelItem(item)
+                else:
+                    tree.addTopLevelItem(item)
+                    if key in GROUPS:item.setExpanded(True)
             if key not in self._category_icons:
                 category=key if key in CATEGORY_NAMES else GROUPS[key][1][0][0] if key in GROUPS else None
                 artwork=original_icon_for_item(None,{'category':category}) if category else None
@@ -825,12 +861,11 @@ class MainWindow(QMainWindow):
                         parent=entry(tree,kind,group,ru if self.language=='ru' else GROUP_EN.get(group,ru),sum(totals[k] for k,_ in subs))
                         for key,label in subs:
                             entry(tree,kind,key,label if self.language=='ru' else CATEGORY_EN.get(key,key.title()),totals[key],parent)
-                        parent.setExpanded(True)
                     if kind=='catalog':
                         entry(tree,kind,'favorites',self.msg('Избранное','Favorites'),len(self.core.favorites & visible.keys()))
                         entry(tree,kind,'recent',self.msg('Недавно добавленные','Recently added'),sum(i in visible for i in self.core.recent))
                     selection=self._category_nodes[kind].get(previous)
-                    if selection:tree.setCurrentItem(selection)
+                    if selection and tree.currentItem() is not selection:tree.setCurrentItem(selection)
                     if favorites:tree.clearSelection()
                 finally:tree.setUpdatesEnabled(updates_enabled)
 
@@ -891,10 +926,10 @@ class MainWindow(QMainWindow):
         else:
             self.inv_favorites_only=self.inv_quick_favorite.isChecked();tree=self.inv_tree
         active=self.cat_favorites_only if kind=='catalog' else self.inv_favorites_only
-        tree.blockSignals(True)
-        if active:tree.clearSelection()
-        elif tree.currentItem():tree.setCurrentItem(tree.currentItem())
-        tree.blockSignals(False);self.update_tables()
+        with QSignalBlocker(tree):
+            if active:tree.clearSelection()
+            elif tree.currentItem():tree.currentItem().setSelected(True)
+        self.update_tables()
         if active and not self.core.favorites:
             self.show_toast('В избранном пока пусто. Добавь предмет звездочкой в карточке.',
                             'No favorites yet. Use the star on an item card to add one.')
@@ -969,15 +1004,11 @@ class MainWindow(QMainWindow):
         for kind,table in [('catalog',self.cat_table),('inventory',self.inv_table)]:
             rows=self._rows_for(kind,entries)
             col,rev=self.sort_keys[kind]
-            def sortrow(r):
-                if col==0:return r[1].casefold()
-                if col==1:return r[0]
-                if col==2:return category_of(r[4])
-                return r[3]
-            rows.sort(key=sortrow,reverse=rev)
+            sort_keys=(lambda r:r[1].casefold(),lambda r:r[0],lambda r:category_of(r[4]),lambda r:r[3])
+            rows.sort(key=sort_keys[col],reverse=rev)
             table.horizontalHeader().setSortIndicator(col,Qt.SortOrder.DescendingOrder if rev else Qt.SortOrder.AscendingOrder)
             signatures=[]
-            for iid,name,sub,qty,rec in rows:
+            for iid,name,_,qty,rec in rows:
                 change=self.edit_changes.changes.get(iid)
                 signatures.append((iid,name,self.category_label(category_of(rec)),qty,
                                    (change.before,change.after) if change else None,self.language))
@@ -1072,6 +1103,8 @@ class MainWindow(QMainWindow):
         self.delete_btn.setEnabled(self.core.save is not None and iid is not None)
         if iid is None:
             self.item_name.setText(self.msg('Выберите предмет','Select an item'))
+            self.big_icon.setToolTip('')
+            self.quantity_note.setToolTip('')
             self.item_category.setText('');self.owned_note.setText('');self.id_field.clear();self.qty.setValue(1)
             self.description.clear();self.big_icon.clear();self.big_icon.setText('');self.favorite_btn.setText('☆');self.quantity_note.clear();return
         record=self.core.catalog.get(iid,{})
@@ -1129,12 +1162,15 @@ class MainWindow(QMainWindow):
         finally:dialog.deleteLater()
 
     def _position_notice(self):
-        width=min(600,max(250,self.center_shell.width()-40))
+        host = self.notice.parentWidget()
+        width=min(600,max(250,self.center_shell.width()-40),max(1,host.width()-24))
         self.notice.setFixedWidth(width);self.notice.adjustSize()
-        pos=self.center_shell.mapTo(self.centralWidget(),QPoint(20,0))
-        self.notice.move(pos.x(),self.height()-self.footer_row.height()-self.notice.height()-23)
+        x=self.center_shell.mapTo(self.canvas,QPoint(20,0)).x()
+        y=host.height()-self.footer_row.height()-self.notice.height()-23
+        self.notice.move(max(0,min(x,host.width()-width-12)),max(0,y))
 
     def show_toast(self,ru,en):
+        self.notice.setToolTip('')
         self._notice_text=(ru,en);self.notice.setText(self.msg(ru,en))
         self._position_notice();self.notice.show();self.notice.raise_();self.notice_timer.start(3600)
 
@@ -1192,12 +1228,13 @@ class MainWindow(QMainWindow):
 
     def favorite(self):
         if self.active_item_id is None:return
-        self._handle(lambda:self.core.toggle_favorite(self.active_item_id))
-        self.populate_categories();self.update_tables()
-        if self.active_item_id is not None:
+        def toggle():
+            self.core.toggle_favorite(self.active_item_id)
+            self.populate_categories();self.update_tables()
             self.favorite_btn.setText('★' if self.active_item_id in self.core.favorites else '☆')
             if self.active_item_id in self.core.favorites:self.show_toast('Предмет добавлен в избранное','Item added to favorites')
             else:self.show_toast('Предмет удалён из избранного','Item removed from favorites')
+        self._handle(toggle)
 
     def confirm_dirty(self):
         if (self.core.save and self.core.save.changed) or self.has_pending_quantity():
@@ -1205,30 +1242,33 @@ class MainWindow(QMainWindow):
                 'Unsaved changes will be lost. Continue?')) == QMessageBox.StandardButton.Yes
         return True
 
+    def _after_open(self):
+        # A selection belongs to the old save, even when both lists have the
+        # same IDs and the table can reuse every row.
+        for table in (self.cat_table, self.inv_table):
+            with QSignalBlocker(table):
+                table.selectionModel().clear()
+        self.active_item_id=None
+        self.populate_categories();self.update_tables()
+        self.show_item(None)
+
     def open_save_dialog(self):
         if not self.confirm_dirty():return
         filename,_=QFileDialog.getOpenFileName(self,self.msg('Открыть сохранение','Open save'),
                            self.core.settings.get('save_directory',''), 'Cold Steel IV saves (save*.dat autosave??.dat);;Data files (*.dat)')
         if filename:
             if self._handle(lambda:self.core.open_file(filename)):
-                self.active_item_id=None
-                self.populate_categories();self.update_tables()
-                self.show_item(None)
+                self._after_open()
 
     def load_latest(self,silent=False):
         if not self.confirm_dirty():return
         if silent:
             try:
                 self.core.latest()
-                self.active_item_id=None
-                self.populate_categories();self.update_tables()
-                self.show_item(None)
             except (OSError,ValueError):return
-        else:
-            if self._handle(self.core.latest):
-                self.active_item_id=None
-                self.populate_categories();self.update_tables()
-                self.show_item(None)
+        elif not self._handle(self.core.latest):
+            return
+        self._after_open()
 
     def save_copy_dialog(self):
         if not self.core.save:return self._handle(lambda:self.core.save_copy(''))
@@ -1329,7 +1369,12 @@ class MainWindow(QMainWindow):
         self.refresh_startup()
         if self._scan_succeeded:
             count=len(self.core.visible())
-            self.show_toast(f'Каталог загружен. Предметов: {count}',f'Catalog loaded. Items: {count}')
+            if self.core.persistence_warning:
+                self.show_toast('Каталог загружен. Часть данных не удалось сохранить для следующего запуска.',
+                                'Catalog loaded. Some data could not be saved for the next session.')
+                self.notice.setToolTip(error_text(self.core.persistence_warning,self.language))
+            else:
+                self.show_toast(f'Каталог загружен. Предметов: {count}',f'Catalog loaded. Items: {count}')
 
     def open_save_dir(self):
         from PySide6.QtGui import QDesktopServices
@@ -1507,12 +1552,12 @@ def main():
     screen=app.primaryScreen()
     if screen:
         available=screen.availableGeometry()
-        window.resize(min(window.width(),max(1280,available.width())),min(window.height(),max(720,available.height())))
+        window.fit_desktop(available.size())
     window.show()
     if '--smoke-test' in sys.argv and '--demo' in sys.argv:
         # Packaging check: render real widgets and exit without profile IO.
         def verify_package():
-            ready=(not window.centralWidget()._scaled_wall.isNull() and
+            ready=(not window.canvas._scaled_wall.isNull() and
                    not window._icon(3207,window.core.catalog[3207]).isNull() and
                    window.cat_table.rowCount()==38)
             app.exit(0 if ready else 2)

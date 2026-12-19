@@ -251,7 +251,6 @@ EN.update({
     'Некорректная длина записи TBL': 'Invalid TBL record length',
     'Некорректный ID в JSON-каталоге': 'Invalid item ID in JSON catalog',
     'Повреждена строка заголовка таблицы TBL': 'Corrupt TBL header string',
-    'Повреждена таблица типов': 'Corrupt TBL group table',
     'Поддерживаются только .tbl и .csv': 'Only .tbl and .csv files are supported',
     'Пустое название в JSON-каталоге': 'Empty item name in JSON catalog',
     'Слишком короткая таблица TBL': 'TBL file is too short',

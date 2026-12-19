@@ -17,6 +17,7 @@ class ItemChange:
 class EditChanges:
     def __init__(self):
         self._original=None
+        self._inventory=None
         self.before={}
         self.current={}
         self.changes={}
@@ -24,14 +25,20 @@ class EditChanges:
 
     def refresh(self,save):
         if save is None:
-            self._original=None;self.before={};self.current={};self.changes={};self.reordered=False
+            self._original=None;self._inventory=None
+            self.before={};self.current={};self.changes={};self.reordered=False
+            return
+        inventory = save.inventory
+        if self._original is save._original and self._inventory is inventory:
             return
         # The engine retains immutable original bytes across undo/reset. Read
         # them once per baseline; never change the engine's saved snapshots.
         if self._original is not save._original:
             self._original=save._original
-            self.before={item.item_id:item.quantity for item in CS4Save(self._original).items()}
-        self.current={item.item_id:item.quantity for item in save.items()}
+            baseline = CS4Save(self._original).inventory if save.changed else inventory
+            self.before={item.item_id:item.quantity for item in baseline}
+        self._inventory = inventory
+        self.current={item.item_id:item.quantity for item in inventory}
         self.changes={i:ItemChange(i,self.before.get(i,0),self.current.get(i,0))
                       for i in sorted(self.before.keys()|self.current.keys())
                       if self.before.get(i,0)!=self.current.get(i,0)}
